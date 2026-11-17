@@ -28,10 +28,6 @@ include(CTest)
 include(Catch)
 catch_discover_tests(cord_tests)
 
-# Manual playground, not part of the test suite
-add_executable(playground playground.cpp)
-target_link_libraries(playground PRIVATE cord)
-
 # Every user-facing message in one place, to read and judge them
 add_executable(error_gallery error_gallery.cpp)
 target_link_libraries(error_gallery PRIVATE cord)
