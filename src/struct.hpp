@@ -43,9 +43,15 @@ struct MemberBase {
     /** @brief Converts the node into this member of out. Same contract as Converter::read. */
     virtual bool read(const Node& node, T& out, Context& ctx) const = 0;
 
+    virtual bool write(const T& in, Object& out, Context& ctx) const = 0;
+
     std::string key;
     Presence presence = Presence::Plain;
 };
+
+/** @brief Whether T is a std::optional. The standard library has no trait for it. */
+template <class T> inline constexpr bool is_optional = false;
+template <class T> inline constexpr bool is_optional<std::optional<T>> = true;
 
 /**
  * @brief A key bound to a member of type M.
@@ -56,12 +62,19 @@ struct Member : MemberBase<T> {
         return Converter<M>::read(node, out.*field, ctx);
     }
 
+    bool write(const T& in, Object& out, Context& ctx) const override {
+        const M& value = in.*field;
+        if constexpr (is_optional<M>) {
+            if (!value.has_value()) return true; // absent optional: no key at all
+        }
+        Node node;
+        if (!Converter<M>::write(value, node, ctx)) return false;
+        out.push_back(Entry{.key = this->key, .value = std::move(node)});
+        return true;
+    }
+
     M T::* field = nullptr;
 };
-
-/** @brief Whether T is a std::optional. The standard library has no trait for it. */
-template <class T> inline constexpr bool is_optional = false;
-template <class T> inline constexpr bool is_optional<std::optional<T>> = true;
 
 /**
  * @brief The keys of a struct, filled by the user's `describe(cord::Struct<T>&)`.
@@ -76,6 +89,9 @@ public:
      */
     template <class M>
     void add(std::string_view key, M T::* field) {
+        // TODO(v2.1): check the key follows the grammar's KEY rule (docs/grammar.md), not `true`/`false`,
+        // and isn't added twice. A bad key reads as unknown and writes a file that can't be parsed back.
+
         // A plain bool, or compilers follow the message with a long explanation of the concept.
         constexpr bool convertible = Convertible<M>;
         static_assert(convertible, CORD_COMPILE_ERROR(
@@ -117,6 +133,16 @@ public:
             }
             else if
                 (!member->read(last->value, out, ctx)) ok = false;
+            ctx.popPath();
+        }
+        return ok;
+    }
+
+    bool write(const T& in, Object& out, Context& ctx) const {
+        bool ok = true;
+        for (const auto& member : _members) {
+            ctx.pushKey(member->key);
+            if (!member->write(in, out, ctx)) ok = false;
             ctx.popPath();
         }
         return ok;

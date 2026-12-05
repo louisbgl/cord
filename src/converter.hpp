@@ -1,6 +1,7 @@
 #pragma once
 
 #include <charconv>
+#include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <string>
@@ -62,6 +63,12 @@ struct Converter<bool> {
         out = value->value;
         return true;
     }
+
+    static bool write(const bool& in, Node& out, Context& ctx) {
+        (void)ctx;
+        out = {.value = Bool{.value = in}};
+        return true;
+    }
 };
 
 template <Integer T>
@@ -74,6 +81,12 @@ struct Converter<T> {
             ctx.error(node, value->text + " does not fit in this integer type");
             return false;
         }
+        return true;
+    }
+
+    static bool write(const T& in, Node& out, Context& ctx) {
+        (void)ctx;
+        out = {.value = Int{.text = std::to_string(in)}};
         return true;
     }
 };
@@ -98,6 +111,21 @@ struct Converter<T> {
         }
         return true;
     }
+
+    static bool write(const T& in, Node& out, Context& ctx) {
+        if (!std::isfinite(in)) { ctx.error("Can't write NaN or infinity, cord has no syntax for them"); return false; }
+
+        // Fixed notation: the shortest text that reads back to the same value, never an exponent
+        // (1e+20 is not valid cord). 512 fits any float or double, only a huge long double overflows.
+        char buffer[512];
+        auto [end, ec] = std::to_chars(buffer, buffer + sizeof(buffer), in, std::chars_format::fixed);
+        if (ec != std::errc()) { ctx.error("Number too long to write"); return false; }
+
+        std::string text(buffer, end);
+        if (text.find('.') == std::string::npos) text += ".0"; // the grammar needs digits.digits
+        out = {.value = Float{.text = std::move(text)}};
+        return true;
+    }
 };
 
 template <>
@@ -106,6 +134,12 @@ struct Converter<std::string> {
         const auto* value = std::get_if<String>(&node.value);
         if (!value) { ctx.error(node, "Expected a string"); return false; }
         out = value->value;
+        return true;
+    }
+
+    static bool write(const std::string& in, Node& out, Context& ctx) {
+        (void)ctx;
+        out = {.value = String{.value = in}};
         return true;
     }
 };
@@ -130,6 +164,13 @@ struct Converter<T> {
         if (!object) { ctx.error(node, "Expected an object"); return false; }
         return description<T>().read(*object, out, ctx);
     }
+
+    static bool write(const T& in, Node& out, Context& ctx) {
+        Object obj{};
+        bool ok = description<T>().write(in, obj, ctx);
+        out = {.value = std::move(obj)};
+        return ok;
+    }
 };
 
 template <Convertible T>
@@ -150,6 +191,20 @@ struct Converter<std::vector<T>> {
         }
         return ok;
     }
+
+    static bool write(const std::vector<T>& in, Node& out, Context& ctx) {
+        bool ok = true;
+        Array arr{};
+        for (std::size_t i = 0; i < in.size(); i++) {
+            ctx.pushIndex(i);
+            Node node{};
+            if (!Converter<T>::write(in.at(i), node, ctx)) ok = false;
+            else arr.push_back(std::move(node));
+            ctx.popPath();
+        }
+        out = {.value = std::move(arr)};
+        return ok;
+    }
 };
 
 template <Convertible T>
@@ -162,6 +217,13 @@ struct Converter<std::optional<T>> {
         }
         out = std::move(element);
         return true;
+    }
+
+    static bool write(const std::optional<T>& in, Node& out, Context& ctx) {
+        // Member::write skips an empty optional member, so an empty one only gets here from inside
+        // an array, e.g. std::vector<std::optional<int>>{1, std::nullopt}.
+        if (!in.has_value()) { ctx.error("Can't write an empty optional inside an array, cord has no null"); return false; }
+        return Converter<T>::write(*in, out, ctx);
     }
 };
 
