@@ -1,0 +1,1411 @@
+// cord v2.0.0, a config reader: https://github.com/louisbgl/cord
+// Generated from src/ by scripts/gen_single_header.py, do not edit by hand.
+
+#pragma once
+
+#include <charconv>
+#include <cmath>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <ostream>
+#include <source_location>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <type_traits>
+#include <unordered_set>
+#include <utility>
+#include <variant>
+#include <vector>
+
+// ---- diagnostic.hpp ----
+
+namespace cord {
+
+/**
+ * @brief An Error makes the config invalid, a Warning leaves the result usable.
+ */
+enum class Severity {
+    Error,
+    Warning,
+};
+
+/**
+ * @brief A problem found in a config, in any stage.
+ */
+struct Diagnostic {
+    Severity severity;
+    std::size_t line;
+    std::size_t column;
+    std::string path; // Such as entities[0].pos.x. Empty for syntax errors.
+    std::string message;
+};
+
+/**
+ * @brief Formats a diagnostic for people to read, e.g. `[CORD] Error 1:5 [port]: Expected an integer`.
+ *
+ * The position is left out when there is none (0:0, like an absent key), the path when it is empty.
+ */
+inline std::string toString(const Diagnostic& diagnostic) {
+    std::string text = diagnostic.severity == Severity::Error ? "[CORD] Error" : "[CORD] Warning";
+    if (diagnostic.line != 0) text += " " + std::to_string(diagnostic.line) + ":" + std::to_string(diagnostic.column);
+    if (!diagnostic.path.empty()) text += " [" + diagnostic.path + "]";
+    return text + ": " + diagnostic.message;
+}
+
+/** @brief Writes the diagnostic as toString() formats it. */
+inline std::ostream& operator<<(std::ostream& stream, const Diagnostic& diagnostic) {
+    return stream << toString(diagnostic);
+}
+
+} // namespace cord
+
+// ---- node.hpp ----
+
+namespace cord {
+
+struct Bool {
+    bool value;
+};
+
+/**
+ * @brief An INT literal, as written. Its target type is only known at binding.
+ */
+struct Int {
+    std::string text;
+};
+
+/**
+ * @brief A FLOAT literal, as written. Its target type is only known at binding.
+ */
+struct Float {
+    std::string text;
+};
+
+/**
+ * @brief A STRING literal, without its quotes and with its escapes decoded.
+ */
+struct String {
+    std::string value;
+};
+
+struct Node;
+struct Entry;
+
+using Array = std::vector<Node>;
+
+/**
+ * @brief Entries in source order. Duplicate keys are kept, binding warns about them.
+ */
+using Object = std::vector<Entry>;
+
+/**
+ * @brief An untyped value of the parsed tree, and where it starts in the source.
+ */
+struct Node {
+    std::variant<Bool, Int, Float, String, Array, Object> value;
+    std::size_t line = 1;
+    std::size_t column = 1;
+};
+
+struct Entry {
+    std::string key;
+    Node value;
+};
+
+} // namespace cord
+
+// ---- context.hpp ----
+
+namespace cord {
+
+/**
+ * @brief The state of one bind: the problems found so far, and the path being read.
+ *
+ * Every diagnostic takes the current path, e.g. `entities[0].pos.x`.
+ * A problem with no token to point at, like an absent key, is at position 0:0.
+ */
+class Context {
+public:
+    /** @brief Reports an error at this node's position. */
+    void error(const Node& node, std::string message) {
+        _push(Severity::Error, node.line, node.column, std::move(message));
+    }
+
+    /** @brief Reports an error with no position. */
+    void error(std::string message) {
+        _push(Severity::Error, 0, 0, std::move(message));
+    }
+
+    /** @brief Reports a warning at this node's position. */
+    void warning(const Node& node, std::string message) {
+        _push(Severity::Warning, node.line, node.column, std::move(message));
+    }
+
+    /** @brief Reports a warning with no position. */
+    void warning(std::string message) {
+        _push(Severity::Warning, 0, 0, std::move(message));
+    }
+
+    /** @brief Enters a key: `pos` then `x` gives `pos.x`. Undo it with popPath(). */
+    void pushKey(std::string_view key) {
+        _marks.push_back(_path.size());
+        if (!_path.empty()) _path += '.';
+        _path += key;
+    }
+
+    /** @brief Enters an array element: `tags` then 2 gives `tags[2]`. Undo it with popPath(). */
+    void pushIndex(std::size_t index) {
+        _marks.push_back(_path.size());
+        _path += '[' + std::to_string(index) + ']';
+    }
+
+    /** @brief Leaves the last key or index entered. */
+    void popPath() {
+        _path.resize(_marks.back());
+        _marks.pop_back();
+    }
+
+    const std::string& path() const { return _path; }
+    const std::vector<Diagnostic>& diagnostics() const { return _diagnostics; }
+
+private:
+    std::vector<Diagnostic> _diagnostics;
+    std::string _path;
+    std::vector<std::size_t> _marks;
+
+    void _push(Severity severity, std::size_t line, std::size_t column, std::string message) {
+        _diagnostics.push_back(Diagnostic {
+            .severity = severity,
+            .line = line,
+            .column = column,
+            .path = _path,
+            .message = std::move(message),
+        });
+    }
+};
+
+} // namespace cord
+
+// ---- converter.hpp ----
+
+namespace cord {
+
+template <class T>
+class Struct; // defined in struct.hpp
+
+/**
+ * @brief A struct with a `describe(cord::Struct<T>&)` that cord can find.
+ *
+ * The class check comes first: `Struct<int>` can't even be instantiated, which would be a hard error.
+ */
+template <class T>
+concept Describable = std::is_class_v<T> && requires(Struct<T>& s) { describe(s); };
+
+/**
+ * @brief Converts one value of type T from a tree node. Knows nothing about keys.
+ *
+ * Each specialization has `static bool read(const Node&, T& out, Context&)`. It returns true when
+ * `out` holds the value. Otherwise it has reported why to the context, and `out` is not valid.
+ *
+ * Not defined on purpose: a type with no specialization is a compile error.
+ */
+template <class T>
+struct Converter;
+
+/** @brief A type cord can read. */
+template <class T>
+concept Convertible = requires(const Node& node, T& out, Context& ctx) {
+    { Converter<T>::read(node, out, ctx) } -> std::same_as<bool>;
+};
+
+/** @brief An integer type holding numbers. `bool` and the character types do not count. */
+template <class T>
+concept Integer = std::integral<T>
+    && !std::same_as<T, bool>
+    && !std::same_as<T, char>
+    && !std::same_as<T, wchar_t>
+    && !std::same_as<T, char8_t>
+    && !std::same_as<T, char16_t>
+    && !std::same_as<T, char32_t>;
+
+template <>
+struct Converter<bool> {
+    static bool read(const Node& node, bool& out, Context& ctx) {
+        const auto* value = std::get_if<Bool>(&node.value);
+        if (!value) { ctx.error(node, "Expected a bool"); return false; }
+        out = value->value;
+        return true;
+    }
+
+    static bool write(const bool& in, Node& out, Context& ctx) {
+        (void)ctx;
+        out = {.value = Bool{.value = in}};
+        return true;
+    }
+};
+
+template <Integer T>
+struct Converter<T> {
+    static bool read(const Node& node, T& out, Context& ctx) {
+        const auto* value = std::get_if<Int>(&node.value);
+        if (!value) { ctx.error(node, "Expected an integer"); return false; }
+        auto [ptr, ec] = std::from_chars(value->text.data(), value->text.data() + value->text.size(), out);
+        if (ec != std::errc()) {
+            ctx.error(node, value->text + " does not fit in this integer type");
+            return false;
+        }
+        return true;
+    }
+
+    static bool write(const T& in, Node& out, Context& ctx) {
+        (void)ctx;
+        out = {.value = Int{.text = std::to_string(in)}};
+        return true;
+    }
+};
+
+template <std::floating_point T>
+struct Converter<T> {
+    static bool read(const Node& node, T& out, Context& ctx) {
+        const std::string* text = nullptr;
+        if (const auto* value = std::get_if<Float>(&node.value)) {
+            text = &value->text;
+        } else if (const auto* value = std::get_if<Int>(&node.value)) {
+            text = &value->text;
+        } else {
+            ctx.error(node, "Expected a number");
+            return false;
+        }
+
+        auto [ptr, ec] = std::from_chars(text->data(), text->data() + text->size(), out);
+        if (ec != std::errc()) {
+            ctx.error(node, *text + " does not fit in this floating point type");
+            return false;
+        }
+        return true;
+    }
+
+    static bool write(const T& in, Node& out, Context& ctx) {
+        if (!std::isfinite(in)) { ctx.error("Can't write NaN or infinity, cord has no syntax for them"); return false; }
+
+        // Fixed notation: the shortest text that reads back to the same value, never an exponent
+        // (1e+20 is not valid cord). 512 fits any float or double, only a huge long double overflows.
+        char buffer[512];
+        auto [end, ec] = std::to_chars(buffer, buffer + sizeof(buffer), in, std::chars_format::fixed);
+        if (ec != std::errc()) { ctx.error("Number too long to write"); return false; }
+
+        std::string text(buffer, end);
+        if (text.find('.') == std::string::npos) text += ".0"; // the grammar needs digits.digits
+        out = {.value = Float{.text = std::move(text)}};
+        return true;
+    }
+};
+
+template <>
+struct Converter<std::string> {
+    static bool read(const Node& node, std::string& out, Context& ctx) {
+        const auto* value = std::get_if<String>(&node.value);
+        if (!value) { ctx.error(node, "Expected a string"); return false; }
+        out = value->value;
+        return true;
+    }
+
+    static bool write(const std::string& in, Node& out, Context& ctx) {
+        (void)ctx;
+        out = {.value = String{.value = in}};
+        return true;
+    }
+};
+
+/**
+ * @brief T's description, built by its describe() on the first call only, then shared.
+ */
+template <Describable T>
+const Struct<T>& description() {
+    static const Struct<T> cached = [] {
+        Struct<T> s;
+        describe(s);
+        return s;
+    }();
+    return cached;
+}
+
+template <Describable T>
+struct Converter<T> {
+    static bool read(const Node& node, T& out, Context& ctx) {
+        const auto* object = std::get_if<Object>(&node.value);
+        if (!object) { ctx.error(node, "Expected an object"); return false; }
+        return description<T>().read(*object, out, ctx);
+    }
+
+    static bool write(const T& in, Node& out, Context& ctx) {
+        Object obj{};
+        bool ok = description<T>().write(in, obj, ctx);
+        out = {.value = std::move(obj)};
+        return ok;
+    }
+};
+
+template <Convertible T>
+struct Converter<std::vector<T>> {
+    static bool read(const Node& node, std::vector<T>& out, Context& ctx) {
+        const auto* array = std::get_if<Array>(&node.value);
+        if (!array) { ctx.error(node, "Expected an array"); return false; }
+        
+        bool ok = true;
+        out.clear();
+        out.reserve(array->size());
+        for (std::size_t i = 0; i < array->size(); i++) {
+            ctx.pushIndex(i);
+            T element{};
+            if (!Converter<T>::read(array->at(i), element, ctx)) ok = false;
+            else out.push_back(std::move(element));
+            ctx.popPath();
+        }
+        return ok;
+    }
+
+    static bool write(const std::vector<T>& in, Node& out, Context& ctx) {
+        bool ok = true;
+        Array arr{};
+        for (std::size_t i = 0; i < in.size(); i++) {
+            ctx.pushIndex(i);
+            Node node{};
+            if (!Converter<T>::write(in.at(i), node, ctx)) ok = false;
+            else arr.push_back(std::move(node));
+            ctx.popPath();
+        }
+        out = {.value = std::move(arr)};
+        return ok;
+    }
+};
+
+template <Convertible T>
+struct Converter<std::optional<T>> {
+    static bool read(const Node& node, std::optional<T>& out, Context& ctx) {
+        T element{};
+        if (!Converter<T>::read(node, element, ctx)) {
+            out = std::nullopt;
+            return false;
+        }
+        out = std::move(element);
+        return true;
+    }
+
+    static bool write(const std::optional<T>& in, Node& out, Context& ctx) {
+        // Member::write skips an empty optional member, so an empty one only gets here from inside
+        // an array, e.g. std::vector<std::optional<int>>{1, std::nullopt}.
+        if (!in.has_value()) { ctx.error("Can't write an empty optional inside an array, cord has no null"); return false; }
+        return Converter<T>::write(*in, out, ctx);
+    }
+};
+
+} // namespace cord
+
+// ---- lexer.hpp ----
+
+namespace cord {
+
+/**
+ * @brief Kinds of token produced by the lexer. See docs/grammar.md, section 1.
+ */
+enum class TokenType {
+    Key,
+    Bool,
+    Int,
+    Float,
+    String,
+    Equals,
+    Comma,
+    LBracket,
+    RBracket,
+    LBrace,
+    RBrace,
+    Newline,
+    Eof,
+    Error, // Not in the grammar: invalid input, reported by the parser when it reaches it.
+};
+
+/**
+ * @brief A single token and where it starts in the source.
+ */
+struct Token {
+    TokenType type;
+    std::string_view lexeme;       // Raw slice of the source: a String keeps its quotes and undecoded escapes.
+    std::size_t line = 1;          // 1-based.
+    std::size_t column = 1;        // 1-based, counted in bytes.
+    std::string_view message = {}; // Why the input is invalid. Set only on Error, points to a string literal.
+};
+
+/**
+ * @brief Turns a config string into tokens, one at a time, on demand.
+ *
+ * Does not own the source: it must outlive the lexer and every token it returns.
+ */
+class Lexer {
+public:
+    explicit Lexer(std::string_view source) : _source(source) {
+        // Some Windows editors start files with a UTF-8 byte order mark.
+        if (_source.starts_with("\xEF\xBB\xBF")) _source.remove_prefix(3);
+    }
+
+    /**
+     * @brief Scans and returns the next token.
+     *
+     * Skips whitespace and comments. Newlines inside brackets are dropped.
+     * Once the end of the source is reached, every call returns Eof.
+     */
+    Token next() {
+        _skipCommentedLines();
+        _skipWhitespaces();
+        if (_lexed >= _source.length()) return _createToken(TokenType::Eof, 0);
+
+        if (_isValidFirstKeyChar(_peek())) return _getKeyToken();
+        if (_peek() == '-' || _isDigit(_peek())) return _getNumberToken();
+        if (_peek() == '\"') return _getStringToken();
+
+        if (_source.substr(_lexed, 2) == "\r\n") return _createToken(TokenType::Newline, 2);
+        switch (_peek()) {
+            case '\n': return _createToken(TokenType::Newline, 1);
+            case ',': return _createToken(TokenType::Comma, 1);
+            case '=': return _createToken(TokenType::Equals, 1);
+            case '{': return _createToken(TokenType::LBrace, 1);
+            case '}': return _createToken(TokenType::RBrace, 1);
+            case '[': return _createToken(TokenType::LBracket, 1);
+            case ']': return _createToken(TokenType::RBracket, 1);
+        }
+        
+        return _createToken(TokenType::Error, 1, "Unexpected character");
+    }
+
+private:
+    std::string_view _source;
+    std::size_t _lexed = 0;
+    std::size_t _depth = 0; // brace or bracket depth
+    std::size_t _line = 1;
+    std::size_t _column = 1;
+
+    Token _createToken(TokenType type, std::size_t size, std::string_view msg = {}) {
+        Token t = {
+            .type = type,
+            .lexeme = _source.substr(_lexed, size),
+            .line = _line,
+            .column = _column,
+            .message = msg,
+        };
+        if (type == TokenType::LBracket) _depth++;
+        if (type == TokenType::LBrace)   _depth++;
+        if (type == TokenType::RBracket && _depth > 0) _depth--;
+        if (type == TokenType::RBrace   && _depth > 0) _depth--;
+        _advance(size);
+        return t;
+    }
+
+    char _peek(std::size_t count = 0) const {
+        if (_lexed + count >= _source.length()) return '\0';
+        return _source.at(_lexed + count);
+    }
+
+    void _advance(std::size_t count = 1) {
+        while (count > 0) {
+            if (_peek() == '\n') {
+                _column = 1;
+                _line++;
+            } else {
+                _column++;
+            }
+            _lexed++;
+            count--;
+        }
+    }
+    
+    void _skipWhitespaces() {
+        while (true) {
+            const char c = _peek();
+            if (c == ' ' || c == '\t') {
+                _advance();
+            } else if (_depth > 0 && _lexed < _source.length() && _isLineEnd()) {
+                _advance();
+                if (_peek() == '\n') _advance(); // newline was CRLF
+            } else {
+                break;
+            }
+        }
+    }
+
+    void _skipCommentedLines() {
+        while (true) {
+            _skipWhitespaces();
+            if (_peek() == '#') {
+                _advance();
+                while (!_isLineEnd()) _advance();
+            } else {
+                break;
+            }
+        }
+    }
+
+    bool _isLineEnd(std::size_t offset = 0) const {
+        if (_lexed + offset >= _source.length()) return true;
+        const char c = _peek(offset);
+        return c == '\n' || (c == '\r' && _peek(offset + 1) == '\n');
+    }
+
+    static bool _isEscapable(char c) {
+        return c == '"' || c == '\\' || c == 'n' || c == 't' || c == 'r';
+    }
+
+    static bool _isLetter(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+
+    static bool _isDigit(char c) {
+        return c >= '0' && c <= '9';
+    }
+
+    std::size_t _countDigits(std::size_t offset = 0) const {
+        std::size_t count = 0;
+        while (_isDigit(_peek(count + offset))) count++;
+        return count;
+    }
+
+    static bool _isNumberJunk(char c) {
+        return _isLetter(c) || _isDigit(c) || c == '_' || c == '.';
+    }
+
+    static bool _isValidFirstKeyChar(char c) {
+        return _isLetter(c) || c == '_';
+    }
+    
+    static bool _isValidKeyChar(char c) {
+        return _isLetter(c) || _isDigit(c) || c == '_' || c == '-';
+    }
+
+    // Can be a Key or a Bool
+    Token _getKeyToken() {
+        std::size_t idx = 1; // skip past first char
+
+        while (_isValidKeyChar(_peek(idx))) idx++;
+        Token t = _createToken(TokenType::Key, idx);
+        if (t.lexeme == "true") t.type = TokenType::Bool;
+        if (t.lexeme == "false") t.type = TokenType::Bool;
+        return t;
+    }
+
+    // Can be an Int, a Float or an Error
+    Token _getNumberToken() {
+        std::size_t idx = _peek() == '-' ? 1 : 0;
+
+        std::size_t nbDigits = _countDigits(idx);
+        if (nbDigits == 0) return _createToken(TokenType::Error, idx, "Expected a digit after '-'");
+        idx += nbDigits;
+
+        TokenType type = TokenType::Int;
+        if (_peek(idx) == '.') {
+            nbDigits = _countDigits(++idx);
+            if (nbDigits == 0) return _createToken(TokenType::Error, idx, "Expected a digit after '.' in a number");
+            idx += nbDigits;
+            type = TokenType::Float;
+        }
+
+        if (!_isNumberJunk(_peek(idx))) return _createToken(type, idx);
+        while (_isNumberJunk(_peek(idx))) idx++;
+        return _createToken(TokenType::Error, idx, "Invalid number");
+    }
+
+    // Can be a String or an Error
+    Token _getStringToken() {
+        std::string_view escapeError;
+        std::size_t idx = 1; // skip past opening quote
+
+        while (!_isLineEnd(idx)) {
+            const char c = _peek(idx);
+
+            if (c == '"') {
+                if (!escapeError.empty()) return _createToken(TokenType::Error, idx + 1, escapeError);
+                return _createToken(TokenType::String, idx + 1); // include the closing quote
+            }
+
+            if (c != '\\') {
+                idx++;
+                continue;
+            }
+
+            if (_isLineEnd(idx + 1)) {
+                idx++;
+                continue;
+            }
+
+            if (!_isEscapable(_peek(idx + 1)) && escapeError.empty()) escapeError = "Unknown escape sequence";
+            idx += 2;
+        }
+
+        return _createToken(TokenType::Error, idx, "Unterminated string");
+    }
+
+};
+
+} // namespace cord
+
+// ---- parser.hpp ----
+
+namespace cord {
+
+/**
+ * @brief The parsed tree, and the problems found while building it.
+ *
+ * With errors, the tree only holds the entries that parsed. It is not meant to be bound.
+ */
+struct ParseResult {
+    Object tree;
+    std::vector<Diagnostic> diagnostics;
+};
+
+/**
+ * @brief Builds the untyped tree of a config. See docs/grammar.md, section 2.
+ *
+ * Does not own the source: it must outlive the parser. The result does not depend on it.
+ */
+class Parser {
+public:
+    explicit Parser(std::string_view source) : _lexer(source), _current(_lexer.next()), _result{} {}
+
+    /**
+     * @brief Parses the whole source, resuming at the next line after an error.
+     *
+     * Stops if the entry right after a failed one fails too.
+     */
+    ParseResult parse() {
+        bool in_recovery = false;
+        while (_current.type != TokenType::Eof) {
+            if (_current.type == TokenType::Newline) {
+                _advance();
+                continue;
+            }
+            if (_parseLine()) {
+                in_recovery = false;
+                continue;
+            }
+            if (in_recovery) break;
+            in_recovery = true;
+            _recover();
+        }
+
+        return std::move(_result);
+    }
+
+private:
+    static constexpr std::size_t MAX_DEPTH = 256;
+
+    Lexer _lexer;
+    Token _current;
+    ParseResult _result;
+    std::size_t _depth = 0;
+
+    void _advance() {
+        _current = _lexer.next();
+    }
+
+    [[nodiscard]] bool _expect(TokenType type, std::string_view expected) {
+        if (_current.type != type) {
+            _pushExpected(expected);
+            return false;
+        }
+        _advance();
+        return true;
+    }
+
+    void _pushDiagnostic(const Token& at, std::string message) {
+        _result.diagnostics.push_back(Diagnostic {
+            .severity = Severity::Error,
+            .line = at.line,
+            .column = at.column,
+            .path = {},
+            .message = std::move(message),
+        });
+    }
+
+    // A lexer error token already says what is wrong, more precisely than "expected".
+    void _pushExpected(std::string_view expected) {
+        if (_current.type == TokenType::Error) {
+            _pushDiagnostic(_current, std::string{_current.message} + ": " + _describe(_current));
+            return;
+        }
+        _pushDiagnostic(_current, "Expected " + std::string{expected} + ", got: " + _describe(_current));
+    }
+
+    static std::string _describe(const Token& token) {
+        switch (token.type) {
+            case TokenType::Eof: return "end of file";
+            case TokenType::Newline: return "end of line";
+            default: return "'" + std::string{token.lexeme} + "'";
+        }
+    }
+
+    std::string _treatLexeme(std::string_view sv) {
+        sv.remove_prefix(1);
+        sv.remove_suffix(1);
+
+        std::string decoded;
+        decoded.reserve(sv.size());
+        for (std::size_t i = 0; i < sv.size(); i++) {
+            if (sv[i] != '\\') {
+                decoded += sv[i];
+                continue;
+            }
+            switch (sv[++i]) {
+                case 'n': decoded += '\n'; break;
+                case 't': decoded += '\t'; break;
+                case 'r': decoded += '\r'; break;
+                default: decoded += sv[i]; break;
+            }
+        }
+        return decoded;
+    }
+
+    // seeks to the next Newline or Eof for best effort recovery
+    void _recover() {
+        while (_current.type != TokenType::Newline && _current.type != TokenType::Eof)
+            _advance();
+    }
+
+    // A valid entry stays in the tree even if garbage follows it, but the line still counts as failed.
+    bool _parseLine() {
+        auto entry = _parseEntry();
+        if (!entry) return false;
+        _result.tree.push_back(std::move(*entry));
+
+        if (_current.type == TokenType::Newline || _current.type == TokenType::Eof) return true;
+        _pushExpected("a new line after a value");
+        return false;
+    }
+
+    std::optional<Entry> _parseEntry() {
+        std::string_view key = _current.lexeme;
+        if (!_expect(TokenType::Key, "a key")) return std::nullopt;
+        if (!_expect(TokenType::Equals, "an equal sign ('=')")) return std::nullopt;
+
+        auto value = _parseValue();
+        if (!value) return std::nullopt;
+        return Entry {
+            .key = std::string{key},
+            .value = std::move(*value),
+        };
+    }
+
+    std::optional<Node> _parseValue() {
+        Node node{};
+        node.line = _current.line;
+        node.column = _current.column;
+
+        switch (_current.type) {
+            case TokenType::Bool:   node.value = Bool{_current.lexeme == "true"}; break;
+            case TokenType::Int:    node.value = Int{std::string{_current.lexeme}}; break;
+            case TokenType::Float:  node.value = Float{std::string{_current.lexeme}}; break;
+            case TokenType::String: node.value = String{_treatLexeme(_current.lexeme)}; break;
+            case TokenType::LBracket:
+            case TokenType::LBrace:
+                return _parseNested();
+            default:
+                _pushExpected("a value");
+                return std::nullopt;
+        }
+        _advance();
+        return node;
+    }
+
+    // Bounds the recursion, so a deeply nested config is an error and not a stack overflow.
+    std::optional<Node> _parseNested() {
+        if (_depth == MAX_DEPTH) {
+            _pushDiagnostic(_current, "Nested too deep, the limit is " + std::to_string(MAX_DEPTH) + " levels");
+            return std::nullopt;
+        }
+
+        _depth++;
+        auto node = _current.type == TokenType::LBracket ? _parseArray() : _parseObject();
+        _depth--;
+        return node;
+    }
+
+    std::optional<Node> _parseArray() {
+        const Token opener = _current;
+        _advance();
+
+        Array arr{};
+        while (true) {
+            if (_current.type == TokenType::RBracket) {
+                _advance();
+                return Node{std::move(arr), opener.line, opener.column};
+            }
+            if (_current.type == TokenType::Eof) {
+                _pushDiagnostic(opener, "Reached end of file before a closing ']'");
+                break;
+            }
+
+            auto value = _parseValue();
+            if (!value) break;
+            arr.push_back(std::move(*value));
+
+            if (_current.type == TokenType::Comma) {
+                _advance();
+            } else if (_current.type != TokenType::RBracket && _current.type != TokenType::Eof) {
+                _pushExpected("',' or ']'");
+                break;
+            }
+        }
+
+        return std::nullopt;
+    }
+
+    std::optional<Node> _parseObject() {
+        const Token opener = _current;
+        _advance();
+
+        Object obj{};
+        while (true) {
+            if (_current.type == TokenType::RBrace) {
+                _advance();
+                return Node{std::move(obj), opener.line, opener.column};
+            }
+            if (_current.type == TokenType::Eof) {
+                _pushDiagnostic(opener, "Reached end of file before a closing '}'");
+                break;
+            }
+
+            auto entry = _parseEntry();
+            if (!entry) break;
+            obj.push_back(std::move(*entry));
+
+            if (_current.type == TokenType::Comma) {
+                _advance();
+            } else if (_current.type != TokenType::RBrace && _current.type != TokenType::Eof) {
+                _pushExpected("',' or '}'");
+                break;
+            }
+        }
+
+        return std::nullopt;
+    }
+};
+
+} // namespace cord
+
+// ---- overloaded.hpp ----
+
+namespace cord {
+
+/**
+ * @brief Merges several lambdas into one overload set, mainly for std::visit.
+ */
+template <class... Ts>
+struct overloaded : Ts... {
+    using Ts::operator()...;
+};
+
+} // namespace cord
+
+// ---- printer.hpp ----
+
+namespace cord {
+
+/**
+ * @brief Turns a tree back into config text that parses to the same tree.
+ *
+ * One top-level entry per line. An array or object stays on one line when it holds only
+ * scalars and fits in maxInlineWidth, otherwise it opens one element per line, indented,
+ * with a trailing comma.
+ */
+class Printer {
+public:
+    static constexpr std::size_t maxInlineWidth = 80;
+    static constexpr std::string_view indent = "    ";
+
+    explicit Printer(const Object& tree) : _tree(tree) {}
+
+    /** @brief The whole config, ending with a newline unless the tree is empty. */
+    std::string print() {
+        _out.clear();
+        _depth = 0;
+        for (const Entry& entry : _tree) {
+            _printEntry(entry);
+            _out += '\n';
+        }
+        return _out;
+    }
+
+private:
+    const Object& _tree;
+    std::string _out;
+    std::size_t _depth = 0;
+
+    void _printEntry(const Entry& entry) {
+        _out += entry.key;
+        _out += " = ";
+        _printNode(entry.value);
+    }
+
+    void _printNode(const Node& node) {
+        if (_fitsInline(node)) {
+            _out += _inline(node);
+            return;
+        }
+        std::visit(overloaded{
+            [this](const Array& array) { _printArray(array); },
+            [this](const Object& object) { _printObject(object); },
+            [](const auto&) {}, // scalars always fit inline
+        }, node.value);
+    }
+
+    void _printArray(const Array& array) {
+        _out += "[\n";
+        _depth++;
+        for (const Node& element : array) {
+            _printIndent();
+            _printNode(element);
+            _out += ",\n";
+        }
+        _depth--;
+        _printIndent();
+        _out += ']';
+    }
+
+    void _printObject(const Object& object) {
+        _out += "{\n";
+        _depth++;
+        for (const Entry& entry : object) {
+            _printIndent();
+            _printEntry(entry);
+            _out += ",\n";
+        }
+        _depth--;
+        _printIndent();
+        _out += '}';
+    }
+
+    void _printIndent() {
+        for (std::size_t i = 0; i < _depth; i++) _out += indent;
+    }
+
+    // Counts the indent too, so a deep array goes multi-line sooner than a top-level one.
+    bool _fitsInline(const Node& node) const {
+        if (!_isContainer(node)) return true;
+        if (!_holdsOnlyScalars(node)) return false;
+        return _depth * indent.size() + _inline(node).size() <= maxInlineWidth;
+    }
+
+    static bool _isContainer(const Node& node) {
+        return std::holds_alternative<Array>(node.value) || std::holds_alternative<Object>(node.value);
+    }
+
+    static bool _holdsOnlyScalars(const Node& node) {
+        if (const auto* array = std::get_if<Array>(&node.value)) {
+            for (const Node& element : *array)
+                if (_isContainer(element)) return false;
+        }
+        if (const auto* object = std::get_if<Object>(&node.value)) {
+            for (const Entry& entry : *object)
+                if (_isContainer(entry.value)) return false;
+        }
+        return true;
+    }
+
+    static std::string _inline(const Node& node) {
+        return std::visit(overloaded{
+            [](const Bool& value) -> std::string { return value.value ? "true" : "false"; },
+            [](const Int& value) -> std::string { return value.text; },
+            [](const Float& value) -> std::string { return value.text; },
+            [](const String& value) -> std::string { return _quote(value.value); },
+            [](const Array& array) -> std::string {
+                std::string result = "[";
+                for (std::size_t i = 0; i < array.size(); i++) {
+                    if (i > 0) result += ", ";
+                    result += _inline(array[i]);
+                }
+                return result + "]";
+            },
+            [](const Object& object) -> std::string {
+                if (object.empty()) return "{}";
+                std::string result = "{ ";
+                for (std::size_t i = 0; i < object.size(); i++) {
+                    if (i > 0) result += ", ";
+                    result += object[i].key + " = " + _inline(object[i].value);
+                }
+                return result + " }";
+            },
+        }, node.value);
+    }
+
+    // The reverse of the lexer's escapes: \" \\ \n \t \r.
+    static std::string _quote(std::string_view text) {
+        std::string result = "\"";
+        for (const char c : text) {
+            switch (c) {
+                case '"': result += "\\\""; break;
+                case '\\': result += "\\\\"; break;
+                case '\n': result += "\\n"; break;
+                case '\t': result += "\\t"; break;
+                case '\r': result += "\\r"; break;
+                default: result += c;
+            }
+        }
+        return result + "\"";
+    }
+};
+
+} // namespace cord
+
+// ---- struct.hpp ----
+
+// Makes a static_assert message stand out in the compiler's output. Takes a string literal.
+#define CORD_COMPILE_ERROR(message)                                                         \
+    "\n\n"                                                                                  \
+    "===================================== CORD =====================================\n"    \
+    message "\n"                                                                            \
+    "================================================================================\n"
+
+namespace cord {
+
+/**
+ * @brief What happens when a member's key is absent from the config.
+ *
+ * In every case the member keeps its initializer, the config just has nothing to put there.
+ */
+enum class Presence {
+    Plain,      ///< Warns.
+    Optional,   ///< Silent: a std::optional member, absent means empty.
+    // Required,
+    // Defaulted,
+};
+
+/**
+ * @brief One key of a struct, with its member's type hidden so all keys fit in one vector.
+ */
+template <class T>
+struct MemberBase {
+    virtual ~MemberBase() = default;
+
+    /** @brief Converts the node into this member of out. Same contract as Converter::read. */
+    virtual bool read(const Node& node, T& out, Context& ctx) const = 0;
+
+    virtual bool write(const T& in, Object& out, Context& ctx) const = 0;
+
+    std::string key;
+    Presence presence = Presence::Plain;
+};
+
+/** @brief Whether T is a std::optional. The standard library has no trait for it. */
+template <class T> inline constexpr bool is_optional = false;
+template <class T> inline constexpr bool is_optional<std::optional<T>> = true;
+
+/**
+ * @brief A key bound to a member of type M.
+ */
+template <class T, Convertible M>
+struct Member : MemberBase<T> {
+    bool read(const Node& node, T& out, Context& ctx) const override {
+        return Converter<M>::read(node, out.*field, ctx);
+    }
+
+    bool write(const T& in, Object& out, Context& ctx) const override {
+        const M& value = in.*field;
+        if constexpr (is_optional<M>) {
+            if (!value.has_value()) return true; // absent optional: no key at all
+        }
+        Node node;
+        if (!Converter<M>::write(value, node, ctx)) return false;
+        out.push_back(Entry{.key = this->key, .value = std::move(node)});
+        return true;
+    }
+
+    M T::* field = nullptr;
+};
+
+/**
+ * @brief The keys of a struct, filled by the user's `describe(cord::Struct<T>&)`.
+ *
+ * Only describes the shape: it holds nothing about a read in progress.
+ */
+template <class T>
+class Struct {
+public:
+    /**
+     * @brief Binds a key to a member. An unsupported member type is a compile error.
+     */
+    template <class M>
+    void add(std::string_view key, M T::* field) {
+        // TODO(v2.1): check the key follows the grammar's KEY rule (docs/grammar.md), not `true`/`false`,
+        // and isn't added twice. A bad key reads as unknown and writes a file that can't be parsed back.
+
+        // A plain bool, or compilers follow the message with a long explanation of the concept.
+        constexpr bool convertible = Convertible<M>;
+        static_assert(convertible, CORD_COMPILE_ERROR(
+            "This member's type can't be read.\n"
+            "For a struct, declare its describe(cord::Struct<T>&) before using it.\n"
+            "Other supported types: bool, integers, floats, std::string, std::vector, std::optional."));
+
+        // Keeps a bad type from adding more errors after the one above.
+        if constexpr (convertible) {
+            auto member = std::make_unique<Member<T, M>>();
+            member->key = key;
+            member->field = field;
+            if constexpr (is_optional<M>)
+                member->presence = Presence::Optional;
+            _members.push_back(std::move(member));
+        }
+    }
+
+    /**
+     * @brief Fills out from an object's entries, reporting problems to the context.
+     *
+     * An absent key keeps the member's initializer, and warns unless the member is a std::optional.
+     * An unknown key warns and is skipped.
+     * For a duplicate key the last one wins, and each repeat warns.
+     *
+     * @return false if a value could not be converted. The others are still read and reported.
+     */
+    bool read(const Object& object, T& out, Context& ctx) const {
+        _warnAboutEntries(object, ctx);
+
+        bool ok = true;
+        for (const auto& member : _members) {
+            const Entry* last = _findLast(object, member->key);
+
+            ctx.pushKey(member->key);
+            if (last == nullptr) {
+                if (member->presence != Presence::Optional)
+                    ctx.warning("Absent key, keeping its default");
+            }
+            else if
+                (!member->read(last->value, out, ctx)) ok = false;
+            ctx.popPath();
+        }
+        return ok;
+    }
+
+    bool write(const T& in, Object& out, Context& ctx) const {
+        bool ok = true;
+        for (const auto& member : _members) {
+            ctx.pushKey(member->key);
+            if (!member->write(in, out, ctx)) ok = false;
+            ctx.popPath();
+        }
+        return ok;
+    }
+
+private:
+    std::vector<std::unique_ptr<MemberBase<T>>> _members;
+
+    void _warnAboutEntries(const Object& object, Context& ctx) const {
+        std::unordered_set<std::string_view> seen;
+        for (const Entry& entry : object) {
+            ctx.pushKey(entry.key);
+            if (!_hasMember(entry.key)) ctx.warning(entry.value, "Unknown key, skipped");
+            else if (!seen.insert(entry.key).second) ctx.warning(entry.value, "Duplicate key, the last one wins");
+            ctx.popPath();
+        }
+    }
+
+    bool _hasMember(std::string_view key) const {
+        for (const auto& member : _members) {
+            if (member->key == key) return true;
+        }
+        return false;
+    }
+
+    static const Entry* _findLast(const Object& object, std::string_view key) {
+        const Entry* last = nullptr;
+        for (const Entry& entry : object) {
+            if (entry.key == key) last = &entry;
+        }
+        return last;
+    }
+};
+
+} // namespace cord
+
+// ---- cord.hpp ----
+
+namespace cord {
+
+/**
+ * @brief What parse<T> made of a config: the value if it is valid, and everything worth reporting.
+ */
+template <class T>
+struct Result {
+    std::optional<T> value;               ///< Empty if any error was found.
+    std::vector<Diagnostic> diagnostics;  ///< Errors and warnings, in the order they were found.
+
+    /**
+     * @brief Copies the value into out.
+     * @return false if there is no value, leaving out untouched.
+     */
+    [[nodiscard]] bool get(T& out) const {
+        if (!value.has_value()) return false;
+        out = *value;
+        return true;
+    }
+
+    /** @brief Whether the config is invalid. Then value is empty. */
+    [[nodiscard]] bool hasErrors() const {
+        for (const auto& d : diagnostics) {
+            if (d.severity == Severity::Error) return true;
+        }
+        return false;
+    }
+
+    /** @brief Whether something is worth a look, even though the value may be usable. */
+    [[nodiscard]] bool hasWarnings() const {
+        for (const auto& d : diagnostics) {
+            if (d.severity == Severity::Warning) return true;
+        }
+        return false;
+    }
+
+    /** @brief Prints the errors to out (std::cerr by default), one per line, stopping after max_printed. */
+    void printErrors(std::ostream& out = std::cerr, std::size_t max_printed = SIZE_MAX) const {
+        std::size_t printed = 0;
+        for (const Diagnostic& d : diagnostics) {
+            if (printed == max_printed) return;
+            if (d.severity != Severity::Error) continue;
+            out << d << "\n";
+            printed++;
+        }
+    }
+
+    /** @brief Prints the warnings to out (std::cerr by default), one per line, stopping after max_printed. */
+    void printWarnings(std::ostream& out = std::cerr, std::size_t max_printed = SIZE_MAX) const {
+        std::size_t printed = 0;
+        for (const Diagnostic& d : diagnostics) {
+            if (printed == max_printed) return;
+            if (d.severity != Severity::Warning) continue;
+            out << d << "\n";
+            printed++;
+        }
+    }
+
+    /** @brief Prints every diagnostic to out (std::cerr by default), in order, one per line, stopping after max_printed. */
+    void printDiagnostics(std::ostream& out = std::cerr, std::size_t max_printed = SIZE_MAX) const {
+        std::size_t printed = 0;
+        for (const Diagnostic& d : diagnostics) {
+            if (printed == max_printed) return;
+            out << d << "\n";
+            printed++;
+        }
+    }
+};
+
+/**
+ * @brief Parses a config into a T, which needs a `describe(cord::Struct<T>&)`.
+ *
+ * With a syntax error, binding is skipped and only syntax errors are reported (docs/grammar.md, section 3).
+ */
+template <class T>
+Result<T> parse(std::string_view source) {
+    // A plain bool, or compilers follow the message with a long explanation of the concept.
+    constexpr bool describable = Describable<T>;
+    static_assert(describable, CORD_COMPILE_ERROR(
+        "cord::parse<T> needs a struct with a describe(cord::Struct<T>&).\n"
+        "Declare it before calling parse."));
+
+    // Keeps a bad type from adding more errors after the one above.
+    if constexpr (describable) {
+        ParseResult parsed = Parser(source).parse();
+        Result<T> result {
+            .value = std::nullopt,
+            .diagnostics = std::move(parsed.diagnostics),
+        };
+        if (!result.diagnostics.empty()) return result;
+
+        Context ctx;
+        T out{};
+        const bool ok = description<T>().read(parsed.tree, out, ctx);
+        result.diagnostics = ctx.diagnostics();
+        if (!ok) return result;
+
+        result.value = std::move(out);
+        return result;
+    }
+}
+
+/**
+ * @brief Reads the file at path and parses it like parse<T>.
+ *
+ * A file that cannot be opened is reported as an error diagnostic, like any other invalid config.
+ * parse<T> checks that T is describable, so a bad T gets the same compile error here.
+ */
+template <class T>
+Result<T> parseFile(const std::string& path) {
+    std::ifstream file(path);
+    if (!file.is_open()) {
+        return Result<T>{
+            .value = std::nullopt,
+            .diagnostics = {Diagnostic{Severity::Error, 0, 0, "", "Could not open " + path}},
+        };
+    }
+
+    std::stringstream buffer;
+    buffer << file.rdbuf();
+    return parse<T>(buffer.str());
+}
+
+template <class T>
+Result<std::string> write(const T& config) {
+    // A plain bool, or compilers follow the message with a long explanation of the concept.
+    constexpr bool describable = Describable<T>;
+    static_assert(describable, CORD_COMPILE_ERROR(
+        "cord::write<T> needs a struct with a describe(cord::Struct<T>&).\n"
+        "Declare it before calling write."));
+
+    Result<std::string> result{};
+    // Keeps a bad type from adding more errors after the one above.
+    if constexpr (describable) {
+        Context ctx{};
+        Object obj{};
+        bool ok = description<T>().write(config, obj, ctx);
+        result = {
+            .value = std::nullopt,
+            .diagnostics = ctx.diagnostics(),
+        };
+        if (!ok) return result;
+        result.value = Printer(obj).print();
+    }
+    return result;
+}
+
+/**
+ * @brief Writes config to the file at path, replacing it, like write<T>.
+ *
+ * With header, the file starts with a comment naming the code that wrote it, e.g.
+ * `# Programmatically written by void save(const Config&) (game.cpp:42)`.
+ * On an error the file is left untouched. value is the text written, header included.
+ */
+template <class T>
+Result<std::string> writeFile(const std::string& path, const T& config, bool header = true,
+                              std::source_location caller = std::source_location::current()) {
+    Result<std::string> result = write(config);
+    if (!result.value.has_value()) return result;
+
+    if (header) {
+        const std::string file = std::filesystem::path(caller.file_name()).filename().string();
+        result.value->insert(0, "# Programmatically written by " + std::string(caller.function_name())
+            + " (" + file + ":" + std::to_string(caller.line()) + ")\n\n");
+    }
+
+    std::ofstream out(path, std::ios::binary);
+    if (out.is_open()) out << *result.value;
+    if (!out.is_open() || !out.good()) {
+        result.value = std::nullopt;
+        result.diagnostics.push_back(Diagnostic{Severity::Error, 0, 0, "", "Could not write " + path});
+    }
+    return result;
+}
+
+} // namespace cord
