@@ -1,15 +1,16 @@
-set(EXAMPLES simplest arrays optionals config_markers constraints writing)
+# Each example is one folder with a main.cpp, built to build/examples/<name>/<name>.
+# Config paths in the examples are relative to the repo root, so run them from there:
+#   ./build/examples/basic/basic
 
-foreach(EXAMPLE ${EXAMPLES})
-    set(TARGET example_${EXAMPLE})
-
-    add_executable(${TARGET} ${EXAMPLE}/${EXAMPLE}.cpp)
-    target_link_libraries(${TARGET} PRIVATE cord)
-
-    add_custom_target(run_${EXAMPLE}
-        COMMAND ${TARGET}
-        DEPENDS ${TARGET}
-        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/examples/${EXAMPLE}
-        COMMENT "Running example: ${EXAMPLE}"
+function(cord_add_example name)
+    add_executable(example_${name} ${CMAKE_CURRENT_SOURCE_DIR}/${name}/main.cpp)
+    target_link_libraries(example_${name} PRIVATE cord)
+    set_target_properties(example_${name} PROPERTIES
+        OUTPUT_NAME ${name}
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${name}
     )
-endforeach()
+endfunction()
+
+cord_add_example(basic)
+cord_add_example(roundtrip)
+cord_add_example(nested)

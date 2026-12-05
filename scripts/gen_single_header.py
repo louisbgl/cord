@@ -1,137 +1,96 @@
 #!/usr/bin/env python3
+"""Merges src/cord.hpp and every header it includes into a single cord.hpp at the repo root.
+
+Starts from src/cord.hpp and follows its local includes ("x.hpp"), so a new header needs no
+change here. Each header is inlined once, after the headers it includes. System includes
+(<x>) are collected, deduplicated and listed once at the top.
+
+Usage: python3 scripts/gen_single_header.py [output path, default: cord.hpp at the repo root]
+"""
 import re
+import sys
 from pathlib import Path
 
-def amalgamate(src_dir, output_file):
-    """Merge multiple headers into single file."""
+ROOT = Path(__file__).resolve().parent.parent
+SRC = ROOT / 'src'
+ENTRY = 'cord.hpp'
 
-    # Order matters - dependencies first
-    files = [
-        'common.hpp',
-        'exception.hpp',
-        'field.hpp',
-        'errors.hpp',
-        'schema.hpp',
-    ]
+LOCAL_INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"]+)"')
+SYSTEM_INCLUDE = re.compile(r'^\s*#\s*include\s*<([^>]+)>')
+PRAGMA_ONCE = re.compile(r'^\s*#\s*pragma\s+once\b')
+PROJECT_VERSION = re.compile(r'project\s*\(\s*cord\b[^)]*\bVERSION\s+([0-9.]+)', re.IGNORECASE)
 
-    output_lines = []
 
-    # Header
-    output_lines.append('// cord - Config Reader\n')
-    output_lines.append('#pragma once\n\n')
+def version():
+    match = PROJECT_VERSION.search((ROOT / 'CMakeLists.txt').read_text())
+    return match.group(1) if match else 'unknown'
 
-    # Collect all system includes first
-    system_includes = set()
-    for file in files:
-        path = Path(src_dir) / file
-        with open(path) as f:
-            for line in f:
-                if line.startswith('#include <'):
-                    system_includes.add(line)
 
-    output_lines.extend(sorted(system_includes))
-    output_lines.append('\n')
+def inline(name, included_from, done, in_progress, system_includes, body):
+    """Appends name's content to body, after the content of every local header it includes."""
+    if name in done:
+        return
+    if name in in_progress:
+        sys.exit(f'error: include cycle through {name}')
 
-    # Collect macros with preceding comments (before namespace)
-    macro_lines = []
-    for file in files:
-        path = Path(src_dir) / file
-        with open(path) as f:
-            lines = f.readlines()
+    path = SRC / name
+    if not path.is_file():
+        sys.exit(f'error: {name} not found in src/ (included from {included_from})')
 
-        i = 0
-        while i < len(lines):
-            line = lines[i]
-            if line.startswith('#define'):
-                # Collect preceding comment if exists
-                comment_start = i
-                if i > 0 and lines[i-1].strip().startswith('//'):
-                    comment_start = i - 1
+    in_progress.add(name)
+    lines = path.read_text().splitlines(keepends=True)
+    for line in lines:
+        match = LOCAL_INCLUDE.match(line)
+        if match:
+            inline(match.group(1), name, done, in_progress, system_includes, body)
+    in_progress.remove(name)
+    done.add(name)
 
-                # Add comment + macro
-                for j in range(comment_start, i):
-                    macro_lines.append(lines[j])
-
-                # Collect multi-line macro
-                macro_text = line
-                if line.rstrip().endswith('\\'):
-                    i += 1
-                    while i < len(lines) and lines[i-1].rstrip().endswith('\\'):
-                        macro_text += lines[i]
-                        i += 1
-                    i -= 1
-                macro_lines.append(macro_text)
-            i += 1
-
-    # Add macros before namespace
-    if macro_lines:
-        for macro in macro_lines:
-            output_lines.append(macro)
-        output_lines.append('\n')
-
-    output_lines.append('namespace cord {\n')
-
-    # Process each file - extract content inside namespace
-    for file in files:
-        path = Path(src_dir) / file
-
-        with open(path) as f:
-            lines = f.readlines()
-
-        in_namespace = False
-        content_lines = []
-        skip_until_newline = False
-
-        for i, line in enumerate(lines):
-            # Skip pragma once
-            if line.strip() == '#pragma once':
-                continue
-            # Skip includes
-            if line.startswith('#include'):
-                continue
-            # Skip comments before macros (already handled with macros)
-            if i < len(lines) - 1 and lines[i+1].startswith('#define') and line.strip().startswith('//'):
-                continue
-            # Skip macros (already handled)
-            if line.startswith('#define'):
-                skip_until_newline = True
-                continue
-            if skip_until_newline:
-                if not line.rstrip().endswith('\\'):
-                    skip_until_newline = False
-                continue
-            # Skip namespace declarations
-            if line.strip().startswith('namespace cord'):
-                in_namespace = True
-                continue
-            # Skip closing namespace brace at end
-            if line.strip() == '} // namespace cord':
-                break
-
-            content_lines.append(line)
-
-        # Add content, trimming excess blank lines
-        for line in content_lines:
-            output_lines.append(line)
-
-    # Close namespace
-    output_lines.append('} // namespace cord\n')
-
-    # Clean up excess newlines
-    cleaned = []
-    prev_empty = False
-    for line in output_lines:
-        is_empty = line.strip() == ''
-        if is_empty and prev_empty:
+    content = []
+    for line in lines:
+        if PRAGMA_ONCE.match(line) or LOCAL_INCLUDE.match(line):
             continue
-        cleaned.append(line)
-        prev_empty = is_empty
+        match = SYSTEM_INCLUDE.match(line)
+        if match:
+            system_includes.add(match.group(1))
+            continue
+        content.append(line)
 
-    # Write output
-    with open(output_file, 'w') as f:
-        f.writelines(cleaned)
+    body.append(f'\n// ---- {name} ----\n\n')
+    body.extend(content)
 
-    print(f'Generated {output_file}')
+
+def collapse_blank_lines(lines):
+    """Keeps at most one blank line in a row, which the removed includes leave behind."""
+    result = []
+    for line in lines:
+        if line.strip() == '' and result and result[-1].strip() == '':
+            continue
+        result.append(line)
+    return result
+
+
+def main():
+    output = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'cord.hpp'
+
+    system_includes = set()
+    body = []
+    inline(ENTRY, 'the command line', set(), set(), system_includes, body)
+
+    lines = [
+        f'// cord v{version()}, a config reader: https://github.com/louisbgl/cord\n',
+        '// Generated from src/ by scripts/gen_single_header.py, do not edit by hand.\n',
+        '\n',
+        '#pragma once\n',
+        '\n',
+    ]
+    lines += [f'#include <{name}>\n' for name in sorted(system_includes)]
+    lines += body
+
+    lines = ''.join(lines).splitlines(keepends=True)
+    output.write_text(''.join(collapse_blank_lines(lines)))
+    print(f'Generated {output}')
+
 
 if __name__ == '__main__':
-    amalgamate('src', 'cord.hpp')
+    main()

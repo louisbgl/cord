@@ -9,15 +9,12 @@ FetchContent_MakeAvailable(Catch2)
 
 # Runtime tests
 set(TEST_SOURCES
-    test_parsing.cpp
-    test_vectors.cpp
-    test_schema.cpp
-    test_errors.cpp
-    test_comments.cpp
-    test_markers.cpp
-    test_get_or.cpp
-    test_file_parsing.cpp
-    test_describe.cpp
+    test_lexer.cpp
+    test_parser.cpp
+    test_converter.cpp
+    test_struct.cpp
+    test_cord.cpp
+    test_write.cpp
 )
 
 add_executable(cord_tests ${TEST_SOURCES})
@@ -32,8 +29,14 @@ include(CTest)
 include(Catch)
 catch_discover_tests(cord_tests)
 
+# Every user-facing message in one place, to read and judge them
+add_executable(error_gallery error_gallery.cpp)
+target_link_libraries(error_gallery PRIVATE cord)
+
 # Compile-fail tests: verify unsupported types are rejected at compile time
-foreach(CF_TEST test_type_assertions test_get_or_type_safety test_min_type_safety test_max_type_safety test_set_type_safety)
+set(COMPILE_FAIL_TESTS)
+
+foreach(CF_TEST ${COMPILE_FAIL_TESTS})
     try_compile(
         COMPILED_${CF_TEST}
         SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/${CF_TEST}.cpp
