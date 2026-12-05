@@ -14,6 +14,7 @@ set(TEST_SOURCES
     test_converter.cpp
     test_struct.cpp
     test_cord.cpp
+    test_write.cpp
 )
 
 add_executable(cord_tests ${TEST_SOURCES})
