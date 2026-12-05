@@ -1,5 +1,5 @@
-cmake_minimum_required(VERSION 3.15)
-project(cord CXX)
+cmake_minimum_required(VERSION 3.21)
+project(cord VERSION 2.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,16 +12,42 @@ endif()
 
 add_library(cord INTERFACE)
 
-target_include_directories(cord INTERFACE ${PROJECT_SOURCE_DIR}/src)
-
-if(NOT PROJECT_IS_TOP_LEVEL)
-    set(CORD_DEFAULT_BUILD_TESTS OFF)
+if(PROJECT_IS_TOP_LEVEL)
+    set(CORD_TOP_LEVEL ON)
 else()
-    set(CORD_DEFAULT_BUILD_TESTS ON)
+    set(CORD_TOP_LEVEL OFF)
 endif()
 
-option(CORD_BUILD_TESTS "Build tests" ${CORD_DEFAULT_BUILD_TESTS})
-option(CORD_BUILD_EXAMPLES "Build examples" ${CORD_DEFAULT_BUILD_TESTS})
+# A project pulling cord in (FetchContent, add_subdirectory) gets the generated single header
+# at the repo root by default. Working on cord itself uses the separate headers in src/.
+if(CORD_TOP_LEVEL)
+    set(CORD_DEFAULT_SINGLE_HEADER OFF)
+else()
+    set(CORD_DEFAULT_SINGLE_HEADER ON)
+endif()
+
+option(CORD_SINGLE_HEADER "Build against the generated cord.hpp at the repo root" ${CORD_DEFAULT_SINGLE_HEADER})
+option(CORD_BUILD_TESTS "Build tests" ${CORD_TOP_LEVEL})
+option(CORD_BUILD_EXAMPLES "Build examples" ${CORD_TOP_LEVEL})
+
+# CI commits the generated header on main only, so a branch or an old commit may not have it.
+if(CORD_SINGLE_HEADER AND NOT EXISTS ${PROJECT_SOURCE_DIR}/cord.hpp)
+    message(WARNING "cord: no generated cord.hpp at the repo root, using the headers in src/ instead. "
+                    "Generate it with: python3 scripts/gen_single_header.py")
+    set(CORD_SINGLE_HEADER OFF)
+endif()
+
+if(CORD_SINGLE_HEADER)
+    target_include_directories(cord INTERFACE ${PROJECT_SOURCE_DIR})
+else()
+    target_include_directories(cord INTERFACE ${PROJECT_SOURCE_DIR}/src)
+endif()
+
+# The tests reach into the lexer and parser headers, which only exist separately in src/.
+if(CORD_SINGLE_HEADER AND CORD_BUILD_TESTS)
+    message(STATUS "CORD_SINGLE_HEADER: skipping the tests, they need the headers in src/")
+    set(CORD_BUILD_TESTS OFF)
+endif()
 
 if(CORD_BUILD_EXAMPLES)
     add_subdirectory(examples)
