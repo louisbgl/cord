@@ -2,9 +2,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <optional>
+#include <source_location>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -14,7 +16,9 @@
 #include "context.hpp"
 #include "converter.hpp"
 #include "diagnostic.hpp"
+#include "node.hpp"
 #include "parser.hpp"
+#include "printer.hpp"
 #include "struct.hpp"
 
 namespace cord {
@@ -138,6 +142,58 @@ Result<T> parseFile(const std::string& path) {
     std::stringstream buffer;
     buffer << file.rdbuf();
     return parse<T>(buffer.str());
+}
+
+template <class T>
+Result<std::string> write(const T& config) {
+    // A plain bool, or compilers follow the message with a long explanation of the concept.
+    constexpr bool describable = Describable<T>;
+    static_assert(describable, CORD_COMPILE_ERROR(
+        "cord::write<T> needs a struct with a describe(cord::Struct<T>&).\n"
+        "Declare it before calling write."));
+
+    Result<std::string> result{};
+    // Keeps a bad type from adding more errors after the one above.
+    if constexpr (describable) {
+        Context ctx{};
+        Object obj{};
+        bool ok = description<T>().write(config, obj, ctx);
+        result = {
+            .value = std::nullopt,
+            .diagnostics = ctx.diagnostics(),
+        };
+        if (!ok) return result;
+        result.value = Printer(obj).print();
+    }
+    return result;
+}
+
+/**
+ * @brief Writes config to the file at path, replacing it, like write<T>.
+ *
+ * With header, the file starts with a comment naming the code that wrote it, e.g.
+ * `# Programmatically written by void save(const Config&) (game.cpp:42)`.
+ * On an error the file is left untouched. value is the text written, header included.
+ */
+template <class T>
+Result<std::string> writeFile(const std::string& path, const T& config, bool header = true,
+                              std::source_location caller = std::source_location::current()) {
+    Result<std::string> result = write(config);
+    if (!result.value.has_value()) return result;
+
+    if (header) {
+        const std::string file = std::filesystem::path(caller.file_name()).filename().string();
+        result.value->insert(0, "# Programmatically written by " + std::string(caller.function_name())
+            + " (" + file + ":" + std::to_string(caller.line()) + ")\n\n");
+    }
+
+    std::ofstream out(path, std::ios::binary);
+    if (out.is_open()) out << *result.value;
+    if (!out.is_open() || !out.good()) {
+        result.value = std::nullopt;
+        result.diagnostics.push_back(Diagnostic{Severity::Error, 0, 0, "", "Could not write " + path});
+    }
+    return result;
 }
 
 } // namespace cord
