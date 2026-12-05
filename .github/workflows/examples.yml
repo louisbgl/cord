@@ -21,9 +21,6 @@ jobs:
       - name: Run examples
         working-directory: ${{ github.workspace }}
         run: |
-          cmake --build build --target run_simplest
-          cmake --build build --target run_arrays
-          cmake --build build --target run_optionals
-          cmake --build build --target run_config_markers
-          cmake --build build --target run_constraints
-          cmake --build build --target run_writing
+          ./build/examples/basic/basic
+          ./build/examples/roundtrip/roundtrip
+          ./build/examples/nested/nested

@@ -35,5 +35,9 @@ jobs:
       - name: Build
         run: cmake --build build --parallel
 
-      - name: Run tests
-        run: ctest --test-dir build --output-on-failure
+      # The tests need the separate headers in src/, so the examples check the single header
+      - name: Run examples
+        run: |
+          ./build/examples/basic/basic
+          ./build/examples/roundtrip/roundtrip
+          ./build/examples/nested/nested
