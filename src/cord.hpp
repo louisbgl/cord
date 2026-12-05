@@ -31,7 +31,7 @@ struct Result {
      * @brief Copies the value into out.
      * @return false if there is no value, leaving out untouched.
      */
-    bool get(T& out) const {
+    [[nodiscard]] bool get(T& out) const {
         if (!value.has_value()) return false;
         out = *value;
         return true;
