@@ -78,7 +78,7 @@ def main():
     inline(ENTRY, 'the command line', set(), set(), system_includes, body)
 
     lines = [
-        f'// cord v{version()}, a config reader: https://github.com/louisbgl/cord-cpp\n',
+        f'// cord v{version()}, a config reader: https://github.com/louisbgl/cord\n',
         '// Generated from src/ by scripts/gen_single_header.py, do not edit by hand.\n',
         '\n',
         '#pragma once\n',
