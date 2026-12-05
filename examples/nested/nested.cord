@@ -1,0 +1,12 @@
+# An object fills a struct member, an array of objects fills a vector of structs
+window = { width = 1920, height = 1080, fullscreen = true }
+
+player = {
+    name = "bob",
+    spawn = { x = 12.5, y = -3.0 },
+}
+
+enemies = [
+    { name = "slime", spawn = { x = 4.0, y = 0.0 } },
+    { name = "bat", spawn = { x = -8.0, y = 6.5 } },
+]

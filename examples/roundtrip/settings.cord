@@ -1,0 +1,5 @@
+# Game settings, as a player would leave them
+volume     = 0.8
+fullscreen = false
+nickname   = "bob"
+launches   = 0

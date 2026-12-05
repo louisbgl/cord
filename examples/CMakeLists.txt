@@ -12,3 +12,5 @@ function(cord_add_example name)
 endfunction()
 
 cord_add_example(basic)
+cord_add_example(roundtrip)
+cord_add_example(nested)
