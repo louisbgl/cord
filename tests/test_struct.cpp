@@ -153,7 +153,7 @@ std::vector<std::string> summary(const Context& ctx) {
     std::vector<std::string> lines;
     for (const cord::Diagnostic& diagnostic : ctx.diagnostics()) {
         lines.push_back((diagnostic.severity == cord::Severity::Error ? "error " : "warning ")
-            + std::to_string(diagnostic.line) + ":" + std::to_string(diagnostic.column) + " " + diagnostic.path);
+            + std::to_string(diagnostic.span.line) + ":" + std::to_string(diagnostic.span.column) + " " + diagnostic.path);
     }
     std::sort(lines.begin(), lines.end());
     return lines;
@@ -165,7 +165,7 @@ std::vector<std::string> summary(const Context& ctx) {
 std::string trace(std::string_view source, const Context& ctx) {
     std::string text = "input: " + show(source) + "\ndiagnostics:";
     for (const cord::Diagnostic& diagnostic : ctx.diagnostics()) {
-        text += "\n  " + std::to_string(diagnostic.line) + ":" + std::to_string(diagnostic.column)
+        text += "\n  " + std::to_string(diagnostic.span.line) + ":" + std::to_string(diagnostic.span.column)
               + " [" + diagnostic.path + "] " + diagnostic.message;
     }
     return text;
@@ -225,43 +225,43 @@ TEST_CASE("Absent keys", "[struct][absent]") {
         CHECK(bound.out.b == "initial");
     }
     SECTION("keys are case sensitive") {
-        BIND(Pair, "A = 2\nb = \"y\"", true, "warning 0:0 a", "warning 1:5 A");
+        BIND(Pair, "A = 2\nb = \"y\"", true, "warning 0:0 a", "warning 1:1 A");
         CHECK(bound.out.a == 1);
     }
 }
 
 TEST_CASE("Unknown keys", "[struct][unknown]") {
-    SECTION("warn at their value, and change nothing") {
-        BIND(Pair, "a = 2\nb = \"y\"\nc = 3", true, "warning 3:5 c");
+    SECTION("warn at their key, and change nothing") {
+        BIND(Pair, "a = 2\nb = \"y\"\nc = 3", true, "warning 3:1 c");
         CHECK(bound.out.a == 2);
         CHECK(bound.out.b == "y");
     }
     SECTION("any value is fine, nothing converts it") {
-        BIND(Pair, "a = 2\nb = \"y\"\nc = [1, \"two\"]\nd = { e = 1 }", true, "warning 3:5 c", "warning 4:5 d");
+        BIND(Pair, "a = 2\nb = \"y\"\nc = [1, \"two\"]\nd = { e = 1 }", true, "warning 3:1 c", "warning 4:1 d");
     }
     SECTION("repeated, each one warns as unknown") {
-        BIND(Pair, "a = 2\nb = \"y\"\nc = 1\nc = 2", true, "warning 3:5 c", "warning 4:5 c");
+        BIND(Pair, "a = 2\nb = \"y\"\nc = 1\nc = 2", true, "warning 3:1 c", "warning 4:1 c");
     }
     SECTION("a struct with no keys") {
-        BIND(Empty, "a = 1", true, "warning 1:5 a");
+        BIND(Empty, "a = 1", true, "warning 1:1 a");
     }
 }
 
 TEST_CASE("Duplicate keys", "[struct][duplicate]") {
     SECTION("the last one wins, and the repeat warns") {
-        BIND(Pair, "a = 2\na = 3\nb = \"y\"", true, "warning 2:5 a");
+        BIND(Pair, "a = 2\na = 3\nb = \"y\"", true, "warning 2:1 a");
         CHECK(bound.out.a == 3);
     }
     SECTION("each repeat warns") {
-        BIND(Pair, "a = 2\na = 3\na = 4\nb = \"y\"", true, "warning 2:5 a", "warning 3:5 a");
+        BIND(Pair, "a = 2\na = 3\na = 4\nb = \"y\"", true, "warning 2:1 a", "warning 3:1 a");
         CHECK(bound.out.a == 4);
     }
     SECTION("an overridden value is never converted") {
-        BIND(Pair, "a = \"not an int\"\na = 3\nb = \"y\"", true, "warning 2:5 a");
+        BIND(Pair, "a = \"not an int\"\na = 3\nb = \"y\"", true, "warning 2:1 a");
         CHECK(bound.out.a == 3);
     }
     SECTION("a bad last value is an error, even after a good one") {
-        BIND(Pair, "a = 2\na = \"not an int\"\nb = \"y\"", false, "error 2:5 a", "warning 2:5 a");
+        BIND(Pair, "a = 2\na = \"not an int\"\nb = \"y\"", false, "error 2:5 a", "warning 2:1 a");
     }
 }
 
@@ -277,7 +277,7 @@ TEST_CASE("Bad values", "[struct][bad]") {
         BIND(Pair, "a = \"not an int\"\nb = 2", false, "error 1:5 a", "error 2:5 b");
     }
     SECTION("warnings are reported along with errors") {
-        BIND(Pair, "a = \"not an int\"\nc = 1", false, "error 1:5 a", "warning 0:0 b", "warning 2:5 c");
+        BIND(Pair, "a = \"not an int\"\nc = 1", false, "error 1:5 a", "warning 0:0 b", "warning 2:1 c");
     }
 }
 
@@ -340,10 +340,10 @@ TEST_CASE("Nested structs report like the top level", "[struct][nested]") {
         CHECK(bound.out.pos.x == 0.5);
     }
     SECTION("an unknown inner key warns") {
-        BIND(Player, "name = \"bob\"\npos = { x = 1.5, y = 2.5, z = 3.5 }\nhp = 5", true, "warning 2:31 pos.z");
+        BIND(Player, "name = \"bob\"\npos = { x = 1.5, y = 2.5, z = 3.5 }\nhp = 5", true, "warning 2:27 pos.z");
     }
     SECTION("a duplicate inner key warns, and the last one wins") {
-        BIND(Player, "name = \"bob\"\npos = { x = 1.5, x = 2.5, y = 3.5 }\nhp = 5", true, "warning 2:22 pos.x");
+        BIND(Player, "name = \"bob\"\npos = { x = 1.5, x = 2.5, y = 3.5 }\nhp = 5", true, "warning 2:18 pos.x");
         CHECK(bound.out.pos.x == 2.5);
     }
     SECTION("an empty object warns for each key") {
@@ -384,7 +384,7 @@ TEST_CASE("Vectors of structs", "[struct][nested][vector]") {
         CHECK(bound.out.points[0].y == 0.5);
     }
     SECTION("an unknown inner key warns with the index in its path") {
-        BIND(Route, "points = [{ x = 1.5, y = 2.5, z = 1 }]", true, "warning 1:35 points[0].z");
+        BIND(Route, "points = [{ x = 1.5, y = 2.5, z = 1 }]", true, "warning 1:31 points[0].z");
     }
     SECTION("an element that is not an object") {
         BIND(Route, "points = [1]", false, "error 1:11 points[0]");
@@ -417,7 +417,7 @@ TEST_CASE("Optional members", "[struct][optional]") {
         BIND(Optionals, "port = \"80\"\nplain = 2", false, "error 1:8 port");
     }
     SECTION("unknown and duplicate keys still warn") {
-        BIND(Optionals, "port = 80\nport = 81\nplain = 2\nextra = 1", true, "warning 2:8 port", "warning 4:9 extra");
+        BIND(Optionals, "port = 80\nport = 81\nplain = 2\nextra = 1", true, "warning 2:1 port", "warning 4:1 extra");
         CHECK(bound.out.port == 81);
     }
     SECTION("an optional struct follows the struct rules inside") {

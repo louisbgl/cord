@@ -4,6 +4,7 @@
 #include <string_view>
 #include <vector>
 
+#include "catch_span.hpp"
 #include "cord.hpp"
 #include "test_helpers.hpp"
 
@@ -91,7 +92,7 @@ std::vector<std::string> summary(const std::vector<cord::Diagnostic>& diagnostic
     std::vector<std::string> lines;
     for (const cord::Diagnostic& diagnostic : diagnostics) {
         lines.push_back((diagnostic.severity == cord::Severity::Error ? "error " : "warning ")
-            + std::to_string(diagnostic.line) + ":" + std::to_string(diagnostic.column)
+            + std::to_string(diagnostic.span.line) + ":" + std::to_string(diagnostic.span.column)
             + (diagnostic.path.empty() ? "" : " " + diagnostic.path));
     }
     return lines;
@@ -140,7 +141,7 @@ TEST_CASE("Warnings keep the result usable", "[cord]") {
     }
     SECTION("the warnings are reported with it") {
         CHECK(summary(result.diagnostics) == std::vector<std::string>{
-            "warning 2:9 extra", "warning 0:0 name", "warning 0:0 verbose"});
+            "warning 2:1 extra", "warning 0:0 name", "warning 0:0 verbose"});
         CHECK(result.hasWarnings());
         CHECK_FALSE(result.hasErrors());
     }
@@ -184,7 +185,7 @@ TEST_CASE("A binding error", "[cord]") {
     }
     SECTION("reports the warnings found along with it") {
         CHECK(summary(result.diagnostics) == std::vector<std::string>{
-            "warning 2:9 extra", "warning 0:0 name", "error 1:8 port", "warning 0:0 verbose"});
+            "warning 2:1 extra", "warning 0:0 name", "error 1:8 port", "warning 0:0 verbose"});
         CHECK(result.hasWarnings());
     }
     SECTION("get fails") {
@@ -240,24 +241,105 @@ TEST_CASE("The grammar's example config, bound", "[cord][integration]") {
     CHECK(config.entities[1].hp == 20);
 }
 
+TEST_CASE("Positions of the values read", "[cord][position]") {
+    using cord::Span;
+
+    SECTION("by path, with the key when there is one") {
+        PARSE(Example,
+            "name = \"x\"\n"
+            "port = 80\n"
+            "tags = [\"a\", \"bc\"]\n"
+            "grid = [[1], [2, 3]]\n"
+            "player = {\n"
+            "  name = \"bob\",\n"
+            "  pos = { x = 1.5, y = 2 }\n"
+            "}\n"
+            "entities = [{ name = \"e\", hp = 5 }]\n");
+        REQUIRE(result.value.has_value());
+
+        const auto port = result.positionOf("port");
+        REQUIRE(port.has_value());
+        CHECK(port->key == Span{2, 1, 2, 5});
+        CHECK(port->value == Span{2, 8, 2, 10});
+
+        const auto tags = result.positionOf("tags");
+        REQUIRE(tags.has_value());
+        CHECK(tags->value == Span{3, 8, 3, 19});
+
+        const auto tag = result.positionOf("tags[1]");
+        REQUIRE(tag.has_value());
+        CHECK_FALSE(tag->key.has_value());
+        CHECK(tag->value == Span{3, 14, 3, 18});
+
+        const auto cell = result.positionOf("grid[1][1]");
+        REQUIRE(cell.has_value());
+        CHECK(cell->value == Span{4, 18, 4, 19});
+
+        const auto player = result.positionOf("player");
+        REQUIRE(player.has_value());
+        CHECK(player->key == Span{5, 1, 5, 7});
+        CHECK(player->value == Span{5, 10, 8, 2});
+
+        const auto x = result.positionOf("player.pos.x");
+        REQUIRE(x.has_value());
+        CHECK(x->key == Span{7, 11, 7, 12});
+        CHECK(x->value == Span{7, 15, 7, 18});
+
+        const auto entity = result.positionOf("entities[0]");
+        REQUIRE(entity.has_value());
+        CHECK_FALSE(entity->key.has_value());
+        CHECK(entity->value == Span{9, 13, 9, 35});
+
+        const auto hp = result.positionOf("entities[0].hp");
+        REQUIRE(hp.has_value());
+        CHECK(hp->key == Span{9, 27, 9, 29});
+        CHECK(hp->value == Span{9, 32, 9, 33});
+    }
+    SECTION("nothing for a path that was not read") {
+        PARSE(Server, "port = 80\nextra = 1");
+        CHECK_FALSE(result.positionOf("name").has_value());
+        CHECK_FALSE(result.positionOf("extra").has_value());
+        CHECK_FALSE(result.positionOf("").has_value());
+        CHECK_FALSE(result.positionOf("port.nope").has_value());
+    }
+    SECTION("a duplicate key is at its last occurrence, the one that was read") {
+        PARSE(Server, "port = 1\nport = 22");
+        const auto port = result.positionOf("port");
+        REQUIRE(port.has_value());
+        CHECK(port->value == Span{2, 8, 2, 10});
+    }
+    SECTION("kept when binding fails, the bad value included") {
+        PARSE(Server, "port = \"80\"\nname = \"x\"");
+        REQUIRE_FALSE(result.value.has_value());
+        const auto port = result.positionOf("port");
+        REQUIRE(port.has_value());
+        CHECK(port->value == Span{1, 8, 1, 12});
+        CHECK(result.positionOf("name").has_value());
+    }
+    SECTION("none after a syntax error, nothing was read") {
+        PARSE(Server, "port = 80\nname = oops");
+        CHECK(result.positions.empty());
+    }
+}
+
 TEST_CASE("Diagnostics print for people", "[cord][format]") {
     using cord::Diagnostic;
     using cord::Severity;
 
     SECTION("with a position and a path") {
-        CHECK(cord::toString(Diagnostic{Severity::Error, 1, 5, "port", "Expected an integer"})
-            == "[CORD] Error 1:5 [port]: Expected an integer");
+        CHECK(cord::toString(Diagnostic{Severity::Error, {1, 5, 1, 9}, "port", "Expected an integer"})
+            == "[CORD] Error 1:5 `port`: Expected an integer");
     }
     SECTION("a syntax error has no path") {
-        CHECK(cord::toString(Diagnostic{Severity::Error, 2, 8, "", "Unexpected character: '@'"})
+        CHECK(cord::toString(Diagnostic{Severity::Error, {2, 8, 2, 9}, "", "Unexpected character: '@'"})
             == "[CORD] Error 2:8: Unexpected character: '@'");
     }
     SECTION("an absent key has no position") {
-        CHECK(cord::toString(Diagnostic{Severity::Warning, 0, 0, "motd", "Absent key, keeping its default"})
-            == "[CORD] Warning [motd]: Absent key, keeping its default");
+        CHECK(cord::toString(Diagnostic{Severity::Warning, {}, "motd", "Absent key, keeping its default"})
+            == "[CORD] Warning `motd`: Absent key, keeping its default");
     }
     SECTION("a nested path") {
-        CHECK(cord::toString(Diagnostic{Severity::Warning, 3, 12, "entities[0].pos.z", "Unknown key, skipped"})
-            == "[CORD] Warning 3:12 [entities[0].pos.z]: Unknown key, skipped");
+        CHECK(cord::toString(Diagnostic{Severity::Warning, {3, 12, 3, 13}, "entities[0].pos.z", "Unknown key, skipped"})
+            == "[CORD] Warning 3:12 `entities[0].pos.z`: Unknown key, skipped");
     }
 }

@@ -1,9 +1,10 @@
 #pragma once
 
-#include <cstddef>
 #include <string>
 #include <variant>
 #include <vector>
+
+#include "span.hpp"
 
 namespace cord {
 
@@ -43,17 +44,17 @@ using Array = std::vector<Node>;
 using Object = std::vector<Entry>;
 
 /**
- * @brief An untyped value of the parsed tree, and where it starts in the source.
+ * @brief An untyped value of the parsed tree, and where it is in the source.
  */
 struct Node {
     std::variant<Bool, Int, Float, String, Array, Object> value;
-    std::size_t line = 1;
-    std::size_t column = 1;
+    Span span{};
 };
 
 struct Entry {
     std::string key;
     Node value;
+    Span key_span{};
 };
 
 } // namespace cord

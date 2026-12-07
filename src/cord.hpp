@@ -10,6 +10,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -19,6 +20,7 @@
 #include "node.hpp"
 #include "parser.hpp"
 #include "printer.hpp"
+#include "span.hpp"
 #include "struct.hpp"
 
 namespace cord {
@@ -28,8 +30,9 @@ namespace cord {
  */
 template <class T>
 struct Result {
-    std::optional<T> value;               ///< Empty if any error was found.
-    std::vector<Diagnostic> diagnostics;  ///< Errors and warnings, in the order they were found.
+    std::optional<T> value;                                ///< Empty if any error was found.
+    std::vector<Diagnostic> diagnostics;                   ///< Errors and warnings, in the order they were found.
+    std::unordered_map<std::string, Location> positions{}; ///< Where each value read is, by path. Kept even with errors.
 
     /**
      * @brief Copies the value into out.
@@ -88,6 +91,19 @@ struct Result {
             printed++;
         }
     }
+
+    /**
+     * @brief Where the value at path is in the source, and its key if it has one.
+     *
+     * Paths are written like Diagnostic::path, e.g. `entities[0].pos.x`.
+     * @return std::nullopt if no value was read at path: absent, unknown, or never reached
+     *         because of a syntax error.
+     */
+    [[nodiscard]] std::optional<Location> positionOf(const std::string& path) const {
+        const auto it = positions.find(path);
+        if (it == positions.end()) return std::nullopt;
+        return it->second;
+    }
 };
 
 /**
@@ -116,6 +132,7 @@ Result<T> parse(std::string_view source) {
         T out{};
         const bool ok = description<T>().read(parsed.tree, out, ctx);
         result.diagnostics = ctx.diagnostics();
+        result.positions = ctx.positions();
         if (!ok) return result;
 
         result.value = std::move(out);
@@ -135,7 +152,7 @@ Result<T> parseFile(const std::string& path) {
     if (!file.is_open()) {
         return Result<T>{
             .value = std::nullopt,
-            .diagnostics = {Diagnostic{Severity::Error, 0, 0, "", "Could not open " + path}},
+            .diagnostics = {Diagnostic{Severity::Error, {}, "", "Could not open " + path}},
         };
     }
 
@@ -191,7 +208,7 @@ Result<std::string> writeFile(const std::string& path, const T& config, bool hea
     if (out.is_open()) out << *result.value;
     if (!out.is_open() || !out.good()) {
         result.value = std::nullopt;
-        result.diagnostics.push_back(Diagnostic{Severity::Error, 0, 0, "", "Could not write " + path});
+        result.diagnostics.push_back(Diagnostic{Severity::Error, {}, "", "Could not write " + path});
     }
     return result;
 }

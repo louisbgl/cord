@@ -76,11 +76,14 @@ private:
         return true;
     }
 
+    static Span _spanOf(const Token& t) {
+        return {t.line, t.column, t.line, t.column + t.lexeme.size()};
+    }
+
     void _pushDiagnostic(const Token& at, std::string message) {
         _result.diagnostics.push_back(Diagnostic {
             .severity = Severity::Error,
-            .line = at.line,
-            .column = at.column,
+            .span = _spanOf(at),
             .path = {},
             .message = std::move(message),
         });
@@ -142,22 +145,21 @@ private:
     }
 
     std::optional<Entry> _parseEntry() {
-        std::string_view key = _current.lexeme;
+        const Token key = _current;
         if (!_expect(TokenType::Key, "a key")) return std::nullopt;
         if (!_expect(TokenType::Equals, "an equal sign ('=')")) return std::nullopt;
 
         auto value = _parseValue();
         if (!value) return std::nullopt;
         return Entry {
-            .key = std::string{key},
+            .key = std::string{key.lexeme},
             .value = std::move(*value),
+            .key_span = _spanOf(key),
         };
     }
 
     std::optional<Node> _parseValue() {
         Node node{};
-        node.line = _current.line;
-        node.column = _current.column;
 
         switch (_current.type) {
             case TokenType::Bool:   node.value = Bool{_current.lexeme == "true"}; break;
@@ -171,6 +173,7 @@ private:
                 _pushExpected("a value");
                 return std::nullopt;
         }
+        node.span = _spanOf(_current);
         _advance();
         return node;
     }
@@ -195,8 +198,9 @@ private:
         Array arr{};
         while (true) {
             if (_current.type == TokenType::RBracket) {
+                const Token closer = _current;
                 _advance();
-                return Node{std::move(arr), opener.line, opener.column};
+                return Node{std::move(arr), {opener.line, opener.column, closer.line, closer.column + 1}};
             }
             if (_current.type == TokenType::Eof) {
                 _pushDiagnostic(opener, "Reached end of file before a closing ']'");
@@ -225,8 +229,9 @@ private:
         Object obj{};
         while (true) {
             if (_current.type == TokenType::RBrace) {
+                const Token closer = _current;
                 _advance();
-                return Node{std::move(obj), opener.line, opener.column};
+                return Node{std::move(obj), {opener.line, opener.column, closer.line, closer.column + 1}};
             }
             if (_current.type == TokenType::Eof) {
                 _pushDiagnostic(opener, "Reached end of file before a closing '}'");
