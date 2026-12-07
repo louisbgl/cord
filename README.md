@@ -15,8 +15,9 @@ with no idea where:
   it. Then you just read `config.port`.
 - **Nesting just works.** Structs in structs, vectors of structs, vectors of vectors, optionals.
 - **Mistakes get pointed at.** Every error and warning has a line, a column and a path, like
-  `[CORD] Error 11:35 [enemies[1].spawn.x]: Expected a number`. Unknown keys, absent keys and
+  ``[CORD] Error 11:35 `enemies[1].spawn.x`: Expected a number``. Unknown keys, absent keys and
   duplicates are warnings, not silence. All problems are reported at once, not one per run.
+  Your own checks can point into the file too: every value read keeps its position.
 - **Saving is one call.** Change the struct, `writeFile` it, and it reads back to the exact same
   values.
 - **A small, strict format.** `key = value`, `#` comments, arrays and objects, trailing commas.
@@ -123,7 +124,7 @@ curl -O https://raw.githubusercontent.com/louisbgl/cord/main/cord.hpp
 include(FetchContent)
 FetchContent_Declare(cord
     GIT_REPOSITORY https://github.com/louisbgl/cord.git
-    GIT_TAG v2.0.0  # or any other release tag
+    GIT_TAG v2.1.0  # or any other release tag
     GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(cord)
 
@@ -232,8 +233,10 @@ Both return a `cord::Result<Config>`:
 struct Result<T> {
     std::optional<T> value;               // empty if there was any error
     std::vector<Diagnostic> diagnostics;  // errors and warnings, in the order found
+    std::unordered_map<std::string, Location> positions;  // where each value read is, by path
 
     bool get(T& out) const;               // copies value into out, false if there is none
+    std::optional<Location> positionOf(const std::string& path) const;  // see below
     bool hasErrors() const;
     bool hasWarnings() const;
     void printErrors(std::ostream& out = std::cerr, std::size_t max_printed = SIZE_MAX) const;
@@ -269,28 +272,75 @@ if that line fails too.
 Printed, a diagnostic looks like this:
 
 ```
-[CORD] Error 11:35 [enemies[1].spawn.x]: Expected a number
+[CORD] Error 11:35 `enemies[1].spawn.x`: Expected a number
 [CORD] Error 3:8: Unexpected character: '@'
-[CORD] Warning [motd]: Absent key, keeping its default
-[CORD] Warning 4:12 [window.depth]: Unknown key, skipped
+[CORD] Warning `motd`: Absent key, keeping its default
+[CORD] Warning 4:5 `window.depth`: Unknown key, skipped
 ```
 
-The position is `line:column`, left out for absent keys. The path is in brackets, left out
-for syntax errors.
+The position is `line:column`, left out for absent keys. The path is in backticks, left out
+for syntax errors. Unknown and duplicate keys are reported at the key, everything else at the
+value.
 
-Each `cord::Diagnostic` holds the same information:
+Each `cord::Diagnostic` holds the same information, with the whole span of what it points at:
 
 ```cpp
 struct Diagnostic {
     Severity severity;     // Severity::Error or Severity::Warning
-    std::size_t line;      // 0 when there is no position
-    std::size_t column;
+    Span span;             // all zero when there is no position
     std::string path;      // e.g. "enemies[1].spawn.x", empty for syntax errors
     std::string message;
 };
+
+struct Span {
+    std::size_t line, column;          // where it starts, 1-based, columns in bytes
+    std::size_t end_line, end_column;  // one past where it ends
+};
 ```
 
-`cord::toString(diagnostic)` and `std::cout << diagnostic` give the printed form.
+`cord::toString(diagnostic)` and `std::cout << diagnostic` give the printed form, which shows
+the start only. The end is there to underline the whole value, e.g. under `"inc"`:
+
+```
+   3 | includes = ["include", "inc", "notes.txt"]
+     |                         ^~~~~
+```
+
+### Pointing at a value from your own checks
+
+Some checks only your program can make: a folder that must exist, two names that must differ.
+To report them at the right place in the file, ask the result where a value was read from, by
+the same path a diagnostic uses:
+
+```cpp
+auto result = cord::parseFile<Config>("breakit.cord");
+Config config;
+if (!result.get(config)) { result.printErrors(); return 1; }
+
+for (std::size_t i = 0; i < config.includes.size(); i++) {
+    if (std::filesystem::is_directory(config.includes[i])) continue;
+    const std::string path = "includes[" + std::to_string(i) + "]";
+    const auto where = result.positionOf(path);  // set: includes[i] was read
+    result.diagnostics.push_back({cord::Severity::Error, where->value, path,
+                                  "folder `" + config.includes[i] + "` does not exist"});
+}
+result.printErrors();  // cord's errors and yours, printed the same way
+```
+
+`positionOf` returns a `cord::Location`, or `std::nullopt` for a path that wasn't read (absent,
+unknown, or after a syntax error):
+
+```cpp
+struct Location {
+    std::optional<Span> key;  // the key, empty for an array element
+    Span value;               // the value, all of it: an array spans its brackets
+};
+```
+
+To point at a key when there is one, and at the value otherwise:
+`where->key.value_or(where->value)`.
+
+Positions are kept even when the config has errors, as long as it had no syntax error.
 
 ## Writing
 
