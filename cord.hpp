@@ -1,4 +1,4 @@
-// cord v2.0.0, a config reader: https://github.com/louisbgl/cord
+// cord v2.1.0, a config reader: https://github.com/louisbgl/cord
 // Generated from src/ by scripts/gen_single_header.py, do not edit by hand.
 
 #pragma once
@@ -20,10 +20,45 @@
 #include <string_view>
 #include <system_error>
 #include <type_traits>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
+
+// ---- span.hpp ----
+
+namespace cord {
+
+/**
+ * @brief Where something is in the source, from its first character to one past its last.
+ *
+ * Lines and columns are 1-based, columns counted in bytes. A value can cover several lines
+ * (an array or an object), a single token never does.
+ * All zero means no position, like an absent key or a value built for writing.
+ */
+struct Span {
+    std::size_t line = 0;
+    std::size_t column = 0;
+    std::size_t end_line = 0;
+    std::size_t end_column = 0;
+
+    bool operator==(const Span&) const = default;
+};
+
+/**
+ * @brief Where a value that was read is in the source, and where its key is.
+ *
+ * An array element has no key: key is empty and only value is set.
+ */
+struct Location {
+    std::optional<Span> key;
+    Span value;
+
+    bool operator==(const Location&) const = default;
+};
+
+} // namespace cord
 
 // ---- diagnostic.hpp ----
 
@@ -42,21 +77,22 @@ enum class Severity {
  */
 struct Diagnostic {
     Severity severity;
-    std::size_t line;
-    std::size_t column;
+    Span span;
     std::string path; // Such as entities[0].pos.x. Empty for syntax errors.
     std::string message;
 };
 
 /**
- * @brief Formats a diagnostic for people to read, e.g. `[CORD] Error 1:5 [port]: Expected an integer`.
+ * @brief Formats a diagnostic for people to read, e.g. ``[CORD] Error 1:5 `port`: Expected an integer``.
  *
- * The position is left out when there is none (0:0, like an absent key), the path when it is empty.
+ * Only the start of the span is shown. The position is left out when there is none (0:0, like an
+ * absent key), the path when it is empty.
  */
 inline std::string toString(const Diagnostic& diagnostic) {
+    const Span& span = diagnostic.span;
     std::string text = diagnostic.severity == Severity::Error ? "[CORD] Error" : "[CORD] Warning";
-    if (diagnostic.line != 0) text += " " + std::to_string(diagnostic.line) + ":" + std::to_string(diagnostic.column);
-    if (!diagnostic.path.empty()) text += " [" + diagnostic.path + "]";
+    if (span.line != 0) text += " " + std::to_string(span.line) + ":" + std::to_string(span.column);
+    if (!diagnostic.path.empty()) text += " `" + diagnostic.path + "`";
     return text + ": " + diagnostic.message;
 }
 
@@ -107,17 +143,17 @@ using Array = std::vector<Node>;
 using Object = std::vector<Entry>;
 
 /**
- * @brief An untyped value of the parsed tree, and where it starts in the source.
+ * @brief An untyped value of the parsed tree, and where it is in the source.
  */
 struct Node {
     std::variant<Bool, Int, Float, String, Array, Object> value;
-    std::size_t line = 1;
-    std::size_t column = 1;
+    Span span{};
 };
 
 struct Entry {
     std::string key;
     Node value;
+    Span key_span{};
 };
 
 } // namespace cord
@@ -127,7 +163,8 @@ struct Entry {
 namespace cord {
 
 /**
- * @brief The state of one bind: the problems found so far, and the path being read.
+ * @brief The state of one bind: the problems found so far, the path being read, and where each
+ * value read is in the source.
  *
  * Every diagnostic takes the current path, e.g. `entities[0].pos.x`.
  * A problem with no token to point at, like an absent key, is at position 0:0.
@@ -136,22 +173,27 @@ class Context {
 public:
     /** @brief Reports an error at this node's position. */
     void error(const Node& node, std::string message) {
-        _push(Severity::Error, node.line, node.column, std::move(message));
+        _push(Severity::Error, node.span, std::move(message));
     }
 
     /** @brief Reports an error with no position. */
     void error(std::string message) {
-        _push(Severity::Error, 0, 0, std::move(message));
+        _push(Severity::Error, {}, std::move(message));
     }
 
     /** @brief Reports a warning at this node's position. */
     void warning(const Node& node, std::string message) {
-        _push(Severity::Warning, node.line, node.column, std::move(message));
+        warning(node.span, std::move(message));
+    }
+
+    /** @brief Reports a warning at this span, e.g. a key rather than its value. */
+    void warning(const Span& span, std::string message) {
+        _push(Severity::Warning, span, std::move(message));
     }
 
     /** @brief Reports a warning with no position. */
     void warning(std::string message) {
-        _push(Severity::Warning, 0, 0, std::move(message));
+        _push(Severity::Warning, {}, std::move(message));
     }
 
     /** @brief Enters a key: `pos` then `x` gives `pos.x`. Undo it with popPath(). */
@@ -161,10 +203,22 @@ public:
         _path += key;
     }
 
+    /** @brief Enters the key of an entry being read, like pushKey(key), and records where it is. */
+    void pushKey(std::string_view key, const Entry& entry) {
+        pushKey(key);
+        _positions.insert_or_assign(_path, Location{.key = entry.key_span, .value = entry.value.span});
+    }
+
     /** @brief Enters an array element: `tags` then 2 gives `tags[2]`. Undo it with popPath(). */
     void pushIndex(std::size_t index) {
         _marks.push_back(_path.size());
         _path += '[' + std::to_string(index) + ']';
+    }
+
+    /** @brief Enters an array element being read, like pushIndex(index), and records where it is. */
+    void pushIndex(std::size_t index, const Node& node) {
+        pushIndex(index);
+        _positions.insert_or_assign(_path, Location{.key = std::nullopt, .value = node.span});
     }
 
     /** @brief Leaves the last key or index entered. */
@@ -176,16 +230,19 @@ public:
     const std::string& path() const { return _path; }
     const std::vector<Diagnostic>& diagnostics() const { return _diagnostics; }
 
+    /** @brief Where each value read so far is, by path. Only the recording pushKey() and pushIndex() add to it. */
+    const std::unordered_map<std::string, Location>& positions() const { return _positions; }
+
 private:
     std::vector<Diagnostic> _diagnostics;
+    std::unordered_map<std::string, Location> _positions;
     std::string _path;
     std::vector<std::size_t> _marks;
 
-    void _push(Severity severity, std::size_t line, std::size_t column, std::string message) {
+    void _push(Severity severity, Span span, std::string message) {
         _diagnostics.push_back(Diagnostic {
             .severity = severity,
-            .line = line,
-            .column = column,
+            .span = span,
             .path = _path,
             .message = std::move(message),
         });
@@ -364,7 +421,7 @@ struct Converter<std::vector<T>> {
         out.clear();
         out.reserve(array->size());
         for (std::size_t i = 0; i < array->size(); i++) {
-            ctx.pushIndex(i);
+            ctx.pushIndex(i, array->at(i));
             T element{};
             if (!Converter<T>::read(array->at(i), element, ctx)) ok = false;
             else out.push_back(std::move(element));
@@ -723,11 +780,14 @@ private:
         return true;
     }
 
+    static Span _spanOf(const Token& t) {
+        return {t.line, t.column, t.line, t.column + t.lexeme.size()};
+    }
+
     void _pushDiagnostic(const Token& at, std::string message) {
         _result.diagnostics.push_back(Diagnostic {
             .severity = Severity::Error,
-            .line = at.line,
-            .column = at.column,
+            .span = _spanOf(at),
             .path = {},
             .message = std::move(message),
         });
@@ -789,22 +849,21 @@ private:
     }
 
     std::optional<Entry> _parseEntry() {
-        std::string_view key = _current.lexeme;
+        const Token key = _current;
         if (!_expect(TokenType::Key, "a key")) return std::nullopt;
         if (!_expect(TokenType::Equals, "an equal sign ('=')")) return std::nullopt;
 
         auto value = _parseValue();
         if (!value) return std::nullopt;
         return Entry {
-            .key = std::string{key},
+            .key = std::string{key.lexeme},
             .value = std::move(*value),
+            .key_span = _spanOf(key),
         };
     }
 
     std::optional<Node> _parseValue() {
         Node node{};
-        node.line = _current.line;
-        node.column = _current.column;
 
         switch (_current.type) {
             case TokenType::Bool:   node.value = Bool{_current.lexeme == "true"}; break;
@@ -818,6 +877,7 @@ private:
                 _pushExpected("a value");
                 return std::nullopt;
         }
+        node.span = _spanOf(_current);
         _advance();
         return node;
     }
@@ -842,8 +902,9 @@ private:
         Array arr{};
         while (true) {
             if (_current.type == TokenType::RBracket) {
+                const Token closer = _current;
                 _advance();
-                return Node{std::move(arr), opener.line, opener.column};
+                return Node{std::move(arr), {opener.line, opener.column, closer.line, closer.column + 1}};
             }
             if (_current.type == TokenType::Eof) {
                 _pushDiagnostic(opener, "Reached end of file before a closing ']'");
@@ -872,8 +933,9 @@ private:
         Object obj{};
         while (true) {
             if (_current.type == TokenType::RBrace) {
+                const Token closer = _current;
                 _advance();
-                return Node{std::move(obj), opener.line, opener.column};
+                return Node{std::move(obj), {opener.line, opener.column, closer.line, closer.column + 1}};
             }
             if (_current.type == TokenType::Eof) {
                 _pushDiagnostic(opener, "Reached end of file before a closing '}'");
@@ -1178,13 +1240,14 @@ public:
         for (const auto& member : _members) {
             const Entry* last = _findLast(object, member->key);
 
-            ctx.pushKey(member->key);
             if (last == nullptr) {
+                ctx.pushKey(member->key);
                 if (member->presence != Presence::Optional)
                     ctx.warning("Absent key, keeping its default");
+            } else {
+                ctx.pushKey(member->key, *last);
+                if (!member->read(last->value, out, ctx)) ok = false;
             }
-            else if
-                (!member->read(last->value, out, ctx)) ok = false;
             ctx.popPath();
         }
         return ok;
@@ -1207,8 +1270,8 @@ private:
         std::unordered_set<std::string_view> seen;
         for (const Entry& entry : object) {
             ctx.pushKey(entry.key);
-            if (!_hasMember(entry.key)) ctx.warning(entry.value, "Unknown key, skipped");
-            else if (!seen.insert(entry.key).second) ctx.warning(entry.value, "Duplicate key, the last one wins");
+            if (!_hasMember(entry.key)) ctx.warning(entry.key_span, "Unknown key, skipped");
+            else if (!seen.insert(entry.key).second) ctx.warning(entry.key_span, "Duplicate key, the last one wins");
             ctx.popPath();
         }
     }
@@ -1240,8 +1303,9 @@ namespace cord {
  */
 template <class T>
 struct Result {
-    std::optional<T> value;               ///< Empty if any error was found.
-    std::vector<Diagnostic> diagnostics;  ///< Errors and warnings, in the order they were found.
+    std::optional<T> value;                                ///< Empty if any error was found.
+    std::vector<Diagnostic> diagnostics;                   ///< Errors and warnings, in the order they were found.
+    std::unordered_map<std::string, Location> positions{}; ///< Where each value read is, by path. Kept even with errors.
 
     /**
      * @brief Copies the value into out.
@@ -1300,6 +1364,19 @@ struct Result {
             printed++;
         }
     }
+
+    /**
+     * @brief Where the value at path is in the source, and its key if it has one.
+     *
+     * Paths are written like Diagnostic::path, e.g. `entities[0].pos.x`.
+     * @return std::nullopt if no value was read at path: absent, unknown, or never reached
+     *         because of a syntax error.
+     */
+    [[nodiscard]] std::optional<Location> positionOf(const std::string& path) const {
+        const auto it = positions.find(path);
+        if (it == positions.end()) return std::nullopt;
+        return it->second;
+    }
 };
 
 /**
@@ -1328,6 +1405,7 @@ Result<T> parse(std::string_view source) {
         T out{};
         const bool ok = description<T>().read(parsed.tree, out, ctx);
         result.diagnostics = ctx.diagnostics();
+        result.positions = ctx.positions();
         if (!ok) return result;
 
         result.value = std::move(out);
@@ -1347,7 +1425,7 @@ Result<T> parseFile(const std::string& path) {
     if (!file.is_open()) {
         return Result<T>{
             .value = std::nullopt,
-            .diagnostics = {Diagnostic{Severity::Error, 0, 0, "", "Could not open " + path}},
+            .diagnostics = {Diagnostic{Severity::Error, {}, "", "Could not open " + path}},
         };
     }
 
@@ -1403,7 +1481,7 @@ Result<std::string> writeFile(const std::string& path, const T& config, bool hea
     if (out.is_open()) out << *result.value;
     if (!out.is_open() || !out.good()) {
         result.value = std::nullopt;
-        result.diagnostics.push_back(Diagnostic{Severity::Error, 0, 0, "", "Could not write " + path});
+        result.diagnostics.push_back(Diagnostic{Severity::Error, {}, "", "Could not write " + path});
     }
     return result;
 }
