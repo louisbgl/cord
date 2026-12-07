@@ -38,7 +38,7 @@ Node parseValue(std::string_view literal) {
 std::string trace(std::string_view literal, const Context& ctx) {
     std::string text = "literal: " + show(literal) + "\ndiagnostics:";
     for (const cord::Diagnostic& diagnostic : ctx.diagnostics()) {
-        text += "\n  " + std::to_string(diagnostic.line) + ":" + std::to_string(diagnostic.column)
+        text += "\n  " + std::to_string(diagnostic.span.line) + ":" + std::to_string(diagnostic.span.column)
               + " [" + diagnostic.path + "] " + diagnostic.message;
     }
     return text;
@@ -82,8 +82,8 @@ std::string digits(std::size_t count) { return "1" + std::string(count - 1, '0')
         REQUIRE(ctx.diagnostics().size() == 1);                             \
         const cord::Diagnostic& diagnostic = ctx.diagnostics()[0];          \
         CHECK(diagnostic.severity == cord::Severity::Error);                \
-        CHECK(diagnostic.line == 1);                                        \
-        CHECK(diagnostic.column == 5);                                      \
+        CHECK(diagnostic.span.line == 1);                                        \
+        CHECK(diagnostic.span.column == 5);                                      \
         CHECK_FALSE(diagnostic.message.empty());                            \
     } while (false)
 
@@ -138,17 +138,17 @@ TEST_CASE("Context diagnostics", "[context]") {
     SECTION("with a node, the position is the node's") {
         ctx.error(node, "bad");
         REQUIRE(ctx.diagnostics().size() == 1);
-        CHECK(ctx.diagnostics()[0].line == 1);
-        CHECK(ctx.diagnostics()[0].column == 5);
+        CHECK(ctx.diagnostics()[0].span.line == 1);
+        CHECK(ctx.diagnostics()[0].span.column == 5);
     }
     SECTION("without a node, the position is 0:0") {
         ctx.error("absent");
         ctx.warning("absent too");
         REQUIRE(ctx.diagnostics().size() == 2);
-        CHECK(ctx.diagnostics()[0].line == 0);
-        CHECK(ctx.diagnostics()[0].column == 0);
+        CHECK(ctx.diagnostics()[0].span.line == 0);
+        CHECK(ctx.diagnostics()[0].span.column == 0);
         CHECK(ctx.diagnostics()[1].severity == cord::Severity::Warning);
-        CHECK(ctx.diagnostics()[1].line == 0);
+        CHECK(ctx.diagnostics()[1].span.line == 0);
     }
     SECTION("a diagnostic keeps the path from when it was reported") {
         ctx.pushKey("port");
@@ -329,7 +329,7 @@ TEST_CASE("Errors carry the current path", "[converter][path]") {
 std::vector<std::string> errorsOf(const Context& ctx) {
     std::vector<std::string> lines;
     for (const cord::Diagnostic& diagnostic : ctx.diagnostics()) {
-        lines.push_back(std::to_string(diagnostic.line) + ":" + std::to_string(diagnostic.column) + " " + diagnostic.path);
+        lines.push_back(std::to_string(diagnostic.span.line) + ":" + std::to_string(diagnostic.span.column) + " " + diagnostic.path);
     }
     return lines;
 }

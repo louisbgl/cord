@@ -1,16 +1,20 @@
 // Every user-facing error and warning in one place, to read them and judge their wording.
 // Not a test: nothing here is checked. Add a line whenever a new message appears in cord.
+// Each diagnostic is printed as cord prints it, then its span is underlined in the source.
 // Build and run: cmake --build build --parallel >/dev/null && ./build/tests/error_gallery
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
-#include "context.hpp"
-#include "parser.hpp"
-#include "struct.hpp"
+#include "cord.hpp"
 #include "test_helpers.hpp"
 
 namespace {
@@ -29,6 +33,36 @@ void describe(cord::Struct<Server>& s) {
     s.add("verbose", &Server::verbose);
 }
 
+struct Pos {
+    float x = 0;
+    float y = 0;
+};
+
+struct Entity {
+    std::string name;
+    Pos pos;
+};
+
+struct World {
+    std::vector<Entity> entities;
+    std::optional<int> seed;
+};
+
+void describe(cord::Struct<Pos>& s) {
+    s.add("x", &Pos::x);
+    s.add("y", &Pos::y);
+}
+
+void describe(cord::Struct<Entity>& s) {
+    s.add("name", &Entity::name);
+    s.add("pos", &Entity::pos);
+}
+
+void describe(cord::Struct<World>& s) {
+    s.add("entities", &World::entities);
+    s.add("seed", &World::seed);
+}
+
 /** One member of type T under the key `value`, so converter cases show no absent-key noise. */
 template <class T>
 struct Single {
@@ -40,13 +74,42 @@ void describe(cord::Struct<Single<T>>& s) {
     s.add("value", &Single<T>::value);
 }
 
-void printDiagnostics(const std::vector<cord::Diagnostic>& diagnostics) {
+std::string_view lineOf(std::string_view source, std::size_t line) {
+    for (std::size_t current = 1; current < line; current++) {
+        const std::size_t newline = source.find('\n');
+        if (newline == std::string_view::npos) return {};
+        source.remove_prefix(newline + 1);
+    }
+    source = source.substr(0, source.find('\n'));
+    if (source.ends_with('\r')) source.remove_suffix(1);
+    return source;
+}
+
+// Underlines the span in its first line, like a compiler: `^` at the start, `~` up to the end.
+// A span going on past this line ends with `...`, an empty one (at the end of the file) is a lone `^`.
+void printSpan(std::string_view source, const cord::Span& span) {
+    constexpr std::size_t max_width = 100;
+    if (span.line == 0) return;
+    const std::string_view line = lineOf(source, span.line);
+    if (line.size() > max_width) {
+        std::cout << "    (line " << span.line << " too long to show)\n";
+        return;
+    }
+    const bool multiline = span.end_line != span.line;
+    const std::size_t end = multiline ? line.size() + 1 : span.end_column;
+    const std::size_t width = std::max<std::size_t>(end - span.column, 1);
+
+    const std::string number = std::to_string(span.line);
+    std::cout << "    " << number << " | " << line << "\n"
+              << "    " << std::string(number.size(), ' ') << " | " << std::string(span.column - 1, ' ')
+              << '^' << std::string(width - 1, '~') << (multiline ? "..." : "") << "\n";
+}
+
+void printDiagnostics(std::string_view source, const std::vector<cord::Diagnostic>& diagnostics) {
     if (diagnostics.empty()) std::cout << "  (nothing reported)\n";
     for (const cord::Diagnostic& diagnostic : diagnostics) {
-        std::cout << "  " << (diagnostic.severity == cord::Severity::Error ? "error" : "warning");
-        if (diagnostic.line != 0) std::cout << " " << diagnostic.line << ":" << diagnostic.column;
-        if (!diagnostic.path.empty()) std::cout << " [" << diagnostic.path << "]";
-        std::cout << " " << diagnostic.message << "\n";
+        std::cout << "  " << diagnostic << "\n";
+        printSpan(source, diagnostic.span);
     }
 }
 
@@ -59,30 +122,22 @@ void printSource(std::string_view source) {
     }
 }
 
-/** Runs the whole pipeline the way parse<T> will: binding only happens if parsing found nothing. */
 template <class T>
 void bind(std::string_view source) {
     printSource(source);
-
-    const cord::ParseResult parsed = cord::Parser(source).parse();
-    if (!parsed.diagnostics.empty()) {
-        printDiagnostics(parsed.diagnostics);
-        return;
-    }
-
-    cord::Struct<T> description;
-    describe(description);
-
-    cord::Context ctx;
-    T out{};
-    description.read(parsed.tree, out, ctx);
-    printDiagnostics(ctx.diagnostics());
+    printDiagnostics(source, cord::parse<T>(source).diagnostics);
 }
 
 void syntax(std::string_view source) { bind<Server>(source); }
 
 template <class T>
 void value(std::string_view literal) { bind<Single<T>>("value = " + std::string(literal)); }
+
+template <class T>
+void write(std::string_view what, const T& config) {
+    std::cout << what << "\n";
+    printDiagnostics({}, cord::write(config).diagnostics);
+}
 
 void section(std::string_view title) { std::cout << "\n=== " << title << "\n"; }
 
@@ -178,11 +233,37 @@ int main() {
     value<std::string>("1");
     value<std::string>("{}");
 
+    section("Converter: array and object");
+    value<std::vector<int>>("{ a = 1 }");
+    value<std::vector<int>>("[1, \"two\", 3]");
+    value<std::vector<std::vector<int>>>("[[1], [2,\n  \"x\"]]");
+    value<Pos>("[1, 2]");
+    value<int>("[\n  1,\n  2,\n]");
+    value<Pos>("{\n  x = 1,\n  y = \"2\"\n}");
+
     section("Struct: keys");
     bind<Server>("port = 1");
     bind<Server>("name = \"x\"\nport = 1\nratio = 1.5\nverbose = true\nextra = 2");
     bind<Server>("name = \"x\"\nport = 1\nport = 2\nratio = 1.5\nverbose = true");
+    bind<World>("entities = []");
+
+    section("Struct: nested paths");
+    bind<World>("entities = [\n  { name = \"a\", pos = { x = 1, y = true } },\n  { name = 2 },\n]");
+    bind<World>("entities = [{ name = \"a\", pos = { x = 1, y = 2, z = 3 } }]");
+    bind<World>("entities = []\nseed = \"random\"");
 
     section("Struct: everything at once");
     bind<Server>("port = \"x\"\nport = true\nratio = \"y\"\nextra = 1");
+
+    section("Writer");
+    write("NaN", Single<double>{std::nan("")});
+    write("infinity", Single<float>{std::numeric_limits<float>::infinity()});
+    write("an empty optional inside an array",
+          Single<std::vector<std::optional<int>>>{{1, std::nullopt}});
+
+    section("Files");
+    std::cout << "parseFile on a missing file\n";
+    printDiagnostics({}, cord::parseFile<Server>("/nonexistent/cord/gallery.cord").diagnostics);
+    std::cout << "writeFile into a missing folder\n";
+    printDiagnostics({}, cord::writeFile("/nonexistent/cord/gallery.cord", Server{}).diagnostics);
 }

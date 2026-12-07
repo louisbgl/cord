@@ -6,6 +6,7 @@
 #include <variant>
 
 #include "parser.hpp"
+#include "catch_span.hpp"
 #include "test_helpers.hpp"
 
 using cord::Array;
@@ -27,7 +28,7 @@ namespace {
 std::string trace(std::string_view source, const ParseResult& result) {
     std::string text = "input: " + show(source) + "\ntree:\n" + dump(result.tree) + "\ndiagnostics:";
     for (const cord::Diagnostic& diagnostic : result.diagnostics) {
-        text += "\n  " + std::to_string(diagnostic.line) + ":" + std::to_string(diagnostic.column)
+        text += "\n  " + std::to_string(diagnostic.span.line) + ":" + std::to_string(diagnostic.span.column)
               + " " + diagnostic.message;
     }
     return text;
@@ -40,7 +41,7 @@ std::string positions(const std::vector<cord::Diagnostic>& diagnostics) {
     std::string result;
     for (const cord::Diagnostic& diagnostic : diagnostics) {
         if (!result.empty()) result += ' ';
-        result += std::to_string(diagnostic.line) + ":" + std::to_string(diagnostic.column);
+        result += std::to_string(diagnostic.span.line) + ":" + std::to_string(diagnostic.span.column);
     }
     return result;
 }
@@ -66,8 +67,8 @@ std::string positions(const std::vector<cord::Diagnostic>& diagnostics) {
         REQUIRE(result.diagnostics.size() == 1);                            \
         const cord::Diagnostic& diagnostic = result.diagnostics[0];         \
         CHECK(diagnostic.severity == cord::Severity::Error);                \
-        CHECK(diagnostic.line == (expected_line));                          \
-        CHECK(diagnostic.column == (expected_column));                      \
+        CHECK(diagnostic.span.line == (expected_line));                     \
+        CHECK(diagnostic.span.column == (expected_column));                 \
         CHECK(diagnostic.path.empty());                                     \
         CHECK_FALSE(diagnostic.message.empty());                            \
     } while (false)
@@ -248,38 +249,82 @@ TEST_CASE("Objects", "[parser][object]") {
 }
 
 TEST_CASE("Node positions", "[parser][position]") {
-    SECTION("a value starts at its first token") {
-        const ParseResult result = Parser("port = 8080\n  name = \"x\"").parse();
-        INFO(trace("port = 8080\n  name = \"x\"", result));
-        REQUIRE(result.tree.size() == 2);
-        CHECK(result.tree[0].value.line == 1);
-        CHECK(result.tree[0].value.column == 8);
-        CHECK(result.tree[1].value.line == 2);
-        CHECK(result.tree[1].value.column == 10);
+    using cord::Span;
+
+    SECTION("a scalar spans its token") {
+        const ParseResult result = Parser("port = 8080\n  ok = true\nr = 0.5").parse();
+        INFO(trace("port = 8080\n  ok = true\nr = 0.5", result));
+        REQUIRE(result.tree.size() == 3);
+        CHECK(result.tree[0].value.span == Span{1, 8, 1, 12});
+        CHECK(result.tree[1].value.span == Span{2, 8, 2, 12});
+        CHECK(result.tree[2].value.span == Span{3, 5, 3, 8});
     }
-    SECTION("an array starts at its bracket, its elements at their own position") {
+    SECTION("a string spans its quotes and escapes as written, not its decoded value") {
+        const ParseResult result = Parser(R"(s = "a\nb")").parse();
+        INFO(trace(R"(s = "a\nb")", result));
+        REQUIRE(result.tree.size() == 1);
+        CHECK(result.tree[0].value.span == Span{1, 5, 1, 11});
+    }
+    SECTION("a key spans its name") {
+        const ParseResult result = Parser("port = 8080\n  max-hp = 3").parse();
+        INFO(trace("port = 8080\n  max-hp = 3", result));
+        REQUIRE(result.tree.size() == 2);
+        CHECK(result.tree[0].key_span == Span{1, 1, 1, 5});
+        CHECK(result.tree[1].key_span == Span{2, 3, 2, 9});
+    }
+    SECTION("an array spans its brackets, over several lines, its elements their own token") {
         const ParseResult result = Parser("a = [\n  1,\n  2\n]").parse();
         INFO(trace("a = [\n  1,\n  2\n]", result));
         REQUIRE(result.tree.size() == 1);
         const Node& array = result.tree[0].value;
-        CHECK(array.line == 1);
-        CHECK(array.column == 5);
+        CHECK(array.span == Span{1, 5, 4, 2});
         const auto* elements = std::get_if<Array>(&array.value);
         REQUIRE(elements != nullptr);
         REQUIRE(elements->size() == 2);
-        CHECK((*elements)[1].line == 3);
-        CHECK((*elements)[1].column == 3);
+        CHECK((*elements)[1].span == Span{3, 3, 3, 4});
     }
-    SECTION("an object starts at its brace, its values at their own position") {
+    SECTION("an object spans its braces, its entries their key and value") {
         const ParseResult result = Parser("a = { x = 1 }").parse();
         INFO(trace("a = { x = 1 }", result));
         REQUIRE(result.tree.size() == 1);
         const Node& object = result.tree[0].value;
-        CHECK(object.column == 5);
+        CHECK(object.span == Span{1, 5, 1, 14});
         const auto* entries = std::get_if<Object>(&object.value);
         REQUIRE(entries != nullptr);
         REQUIRE(entries->size() == 1);
-        CHECK((*entries)[0].value.column == 11);
+        CHECK((*entries)[0].key_span == Span{1, 7, 1, 8});
+        CHECK((*entries)[0].value.span == Span{1, 11, 1, 12});
+    }
+    SECTION("an empty array or object spans its two delimiters") {
+        const ParseResult result = Parser("a = []\nb = {}").parse();
+        INFO(trace("a = []\nb = {}", result));
+        REQUIRE(result.tree.size() == 2);
+        CHECK(result.tree[0].value.span == Span{1, 5, 1, 7});
+        CHECK(result.tree[1].value.span == Span{2, 5, 2, 7});
+    }
+}
+
+TEST_CASE("Syntax error spans", "[parser][position]") {
+    using cord::Span;
+
+    const auto first_span = [](std::string_view source) {
+        const ParseResult result = Parser(source).parse();
+        INFO(trace(source, result));
+        REQUIRE_FALSE(result.diagnostics.empty());
+        return result.diagnostics[0].span;
+    };
+
+    SECTION("an invalid number spans all of it") {
+        CHECK(first_span("port = 12abc") == Span{1, 8, 1, 13});
+    }
+    SECTION("an unexpected token spans that token") {
+        CHECK(first_span("port = oops") == Span{1, 8, 1, 12});
+    }
+    SECTION("an unterminated string spans up to the end of the line") {
+        CHECK(first_span("s = \"abc\nb = 1") == Span{1, 5, 1, 9});
+    }
+    SECTION("at the end of the file, the span is empty") {
+        CHECK(first_span("port =") == Span{1, 7, 1, 7});
     }
 }
 

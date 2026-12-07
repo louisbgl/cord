@@ -60,7 +60,7 @@ int main() {
     auto result = cord::parseFile<Config>("examples/nested/nested.cord");
     Config config{};
     if (!result.get(config)) {
-        // Errors point into the nesting, e.g. [CORD] Error 11:35 [enemies[1].spawn.x]: Expected a number
+        // Errors point into the nesting, e.g. [CORD] Error 11:35 `enemies[1].spawn.x`: Expected a number
         result.printErrors();
         return 1;
     }

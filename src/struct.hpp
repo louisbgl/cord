@@ -126,13 +126,14 @@ public:
         for (const auto& member : _members) {
             const Entry* last = _findLast(object, member->key);
 
-            ctx.pushKey(member->key);
             if (last == nullptr) {
+                ctx.pushKey(member->key);
                 if (member->presence != Presence::Optional)
                     ctx.warning("Absent key, keeping its default");
+            } else {
+                ctx.pushKey(member->key, *last);
+                if (!member->read(last->value, out, ctx)) ok = false;
             }
-            else if
-                (!member->read(last->value, out, ctx)) ok = false;
             ctx.popPath();
         }
         return ok;
@@ -155,8 +156,8 @@ private:
         std::unordered_set<std::string_view> seen;
         for (const Entry& entry : object) {
             ctx.pushKey(entry.key);
-            if (!_hasMember(entry.key)) ctx.warning(entry.value, "Unknown key, skipped");
-            else if (!seen.insert(entry.key).second) ctx.warning(entry.value, "Duplicate key, the last one wins");
+            if (!_hasMember(entry.key)) ctx.warning(entry.key_span, "Unknown key, skipped");
+            else if (!seen.insert(entry.key).second) ctx.warning(entry.key_span, "Duplicate key, the last one wins");
             ctx.popPath();
         }
     }

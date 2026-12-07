@@ -183,7 +183,7 @@ struct Converter<std::vector<T>> {
         out.clear();
         out.reserve(array->size());
         for (std::size_t i = 0; i < array->size(); i++) {
-            ctx.pushIndex(i);
+            ctx.pushIndex(i, array->at(i));
             T element{};
             if (!Converter<T>::read(array->at(i), element, ctx)) ok = false;
             else out.push_back(std::move(element));
