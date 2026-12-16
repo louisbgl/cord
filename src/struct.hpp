@@ -57,30 +57,14 @@ template <class T> inline constexpr bool is_optional<std::optional<T>> = true;
 template <class M> inline constexpr bool is_requirable = !is_optional<M>;
 
 /**
- * @brief A key bound to a member of type M, as returned by Struct::add to chain modifiers on.
+ * @brief A key bound to a member of type M.
  */
 template <class T, Convertible M>
 struct Member : MemberBase<T> {
-    /**
-     * @brief Makes an absent key an error, instead of a warning.
-     *
-     * Only checked when the struct holding this member is read: if its own key is absent, nothing
-     * inside it is required. Mark that key required too to enforce both.
-     */
-    Member<T, M>& required() {
-        static_assert(is_requirable<M>, CORD_COMPILE_ERROR(
-            "A std::optional member can't be required(): its type already says the key may be absent.\n"
-            "Remove .required(), or make the member a plain type instead of a std::optional."));
-        this->presence = Presence::Required;
-        return *this;
-    }
-    
-    // This is a cord internal method
     bool read(const Node& node, T& out, Context& ctx) const override {
         return Converter<M>::read(node, out.*field, ctx);
     }
     
-    // This is a cord internal method
     bool write(const T& in, Object& out, Context& ctx) const override {
         const M& value = in.*field;
         if constexpr (is_optional<M>) {
@@ -96,6 +80,39 @@ struct Member : MemberBase<T> {
 };
 
 /**
+ * @brief What Struct::add returns, to chain modifiers on: `s.add("port", &Config::port).required()`.
+ *
+ * P is the member's presence so far. Each modifier that changes it returns a handle of another type,
+ * so two that contradict each other don't compile.
+ */
+// Points to the Member owned by the Struct, so it must not outlive it. The member has its presence too,
+// because Struct::read only sees a MemberBase: P is for the compiler, the stored one for reading.
+template <class T, Convertible M, Presence P>
+class MemberHandle {
+public:
+    // This is a cord internal constructor
+    explicit MemberHandle(Member<T, M>* member) : _member(member) {}
+
+    /**
+     * @brief Makes an absent key an error, instead of a warning.
+     *
+     * Only checked when the struct holding this member is read: if its own key is absent, nothing
+     * inside it is required. Mark that key required too to enforce both.
+     */
+    MemberHandle<T, M, Presence::Required> required() {
+        // TODO(v2.2): static_assert on P, to refuse a member that is already defaulted()
+        static_assert(is_requirable<M>, CORD_COMPILE_ERROR(
+            "A std::optional member can't be required(): its type already says the key may be absent.\n"
+            "Remove .required(), or make the member a plain type instead of a std::optional."));
+        _member->presence = Presence::Required;
+        return MemberHandle<T, M, Presence::Required>(_member);
+    }
+
+private:
+    Member<T, M>* _member;
+};
+
+/**
  * @brief The keys of a struct, filled by the user's `describe(cord::Struct<T>&)`.
  *
  * Only describes the shape: it holds nothing about a read in progress.
@@ -105,9 +122,9 @@ class Struct {
 public:
     /**
      * @brief Binds a key to a member. An unsupported member type is a compile error.
-     * @return The added Member<T, M>&, to chain modifiers on: `s.add("port", &Config::port).required()`.
+     * @return A MemberHandle, to chain modifiers on: `s.add("port", &Config::port).required()`.
      */
-    // decltype(auto), not Member<T, M>&: naming it would reject a bad M before the static_assert below,
+    // decltype(auto), not MemberHandle<...>: naming it would reject a bad M before the static_assert below,
     // and hide its message behind "no matching function".
     template <class M>
     decltype(auto) add(std::string_view key, M T::* field) {
@@ -130,7 +147,9 @@ public:
             if constexpr (is_optional<M>)
                 member->presence = Presence::Optional;
             _members.push_back(std::move(member));
-            return *m_ref;
+
+            if constexpr (is_optional<M>)  return MemberHandle<T, M, Presence::Optional>(m_ref);
+            if constexpr (!is_optional<M>) return MemberHandle<T, M, Presence::Plain   >(m_ref);
         }
     }
 
