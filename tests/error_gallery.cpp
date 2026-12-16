@@ -63,6 +63,16 @@ void describe(cord::Struct<World>& s) {
     s.add("seed", &World::seed);
 }
 
+struct Database {
+    std::string host;
+    int port = 5432;
+};
+
+void describe(cord::Struct<Database>& s) {
+    s.add("host", &Database::host).required();
+    s.add("port", &Database::port);
+}
+
 /** One member of type T under the key `value`, so converter cases show no absent-key noise. */
 template <class T>
 struct Single {
@@ -246,6 +256,10 @@ int main() {
     bind<Server>("name = \"x\"\nport = 1\nratio = 1.5\nverbose = true\nextra = 2");
     bind<Server>("name = \"x\"\nport = 1\nport = 2\nratio = 1.5\nverbose = true");
     bind<World>("entities = []");
+
+    section("Struct: required keys");
+    bind<Database>("port = 1");
+    value<std::vector<Database>>("[{ host = \"a\", port = 1 }, { port = 2 }]");
 
     section("Struct: nested paths");
     bind<World>("entities = [\n  { name = \"a\", pos = { x = 1, y = true } },\n  { name = 2 },\n]");

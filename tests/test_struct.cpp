@@ -107,6 +107,30 @@ void describe(Struct<World>& s) {
     s.add("spawn", &World::spawn);
 }
 
+struct Endpoint {
+    std::string host = "localhost";
+    int port = 80;
+};
+
+void describe(Struct<Endpoint>& s) {
+    s.add("host", &Endpoint::host);
+    s.add("port", &Endpoint::port).required();
+}
+
+struct Network {
+    Endpoint main;
+    Endpoint plain;
+    std::optional<Endpoint> backup;
+    std::vector<Endpoint> peers;
+};
+
+void describe(Struct<Network>& s) {
+    s.add("main", &Network::main).required();
+    s.add("plain", &Network::plain);
+    s.add("backup", &Network::backup);
+    s.add("peers", &Network::peers).required();
+}
+
 struct Counted {
     int a = 0;
 };
@@ -427,6 +451,46 @@ TEST_CASE("Optional members", "[struct][optional]") {
         BIND(Optionals, "pos = { x = 1.5 }\nplain = 2", true, "warning 0:0 pos.y");
         REQUIRE(bound.out.pos.has_value());
         CHECK(bound.out.pos->y == 0.5);
+    }
+}
+
+TEST_CASE("Required members", "[struct][required]") {
+    SECTION("present, they are read like any member") {
+        BIND(Endpoint, "host = \"x\"\nport = 1", true);
+        CHECK(bound.out.port == 1);
+    }
+    SECTION("absent, they are an error with no position") {
+        BIND(Endpoint, "host = \"x\"", false, "error 0:0 port");
+    }
+    SECTION("absent, the other keys are still read and reported") {
+        BIND(Endpoint, "extra = 1", false, "error 0:0 port", "warning 0:0 host", "warning 1:1 extra");
+    }
+    SECTION("a bad value is reported once, as a bad value") {
+        BIND(Endpoint, "host = \"x\"\nport = true", false, "error 2:8 port");
+    }
+    SECTION("an empty array is present") {
+        BIND(Network, "main = { host = \"x\", port = 1 }\nplain = { host = \"x\", port = 1 }\npeers = []", true);
+        CHECK(bound.out.peers.empty());
+    }
+}
+
+TEST_CASE("Required members inside other members", "[struct][required][nested]") {
+    const std::string main = "main = { host = \"x\", port = 1 }\n";
+    const std::string plain = "plain = { host = \"x\", port = 1 }\n";
+
+    SECTION("each missing one has its full path") {
+        BIND(Network, plain + "main = { host = \"x\" }\npeers = [{ host = \"x\", port = 1 }, { host = \"x\" }]", false,
+            "error 0:0 main.port", "error 0:0 peers[1].port");
+    }
+    SECTION("an absent plain parent only warns, its required key is never looked for") {
+        BIND(Network, main + "peers = []", true, "warning 0:0 plain");
+        CHECK(bound.out.plain.port == 80);
+    }
+    SECTION("an absent required parent is the only error, not what is inside") {
+        BIND(Network, plain + "peers = []", false, "error 0:0 main");
+    }
+    SECTION("an optional parent may be absent, but not incomplete") {
+        BIND(Network, main + plain + "peers = []\nbackup = { host = \"x\" }", false, "error 0:0 backup.port");
     }
 }
 

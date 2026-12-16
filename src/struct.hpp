@@ -24,12 +24,12 @@ namespace cord {
 /**
  * @brief What happens when a member's key is absent from the config.
  *
- * In every case the member keeps its initializer, the config just has nothing to put there.
+ * Unless it is an error, the member keeps its initializer: the config just has nothing to put there.
  */
 enum class Presence {
     Plain,      ///< Warns.
     Optional,   ///< Silent: a std::optional member, absent means empty.
-    // Required,
+    Required,   ///< Error: the config is invalid.
     // Defaulted,
 };
 
@@ -53,15 +53,34 @@ struct MemberBase {
 template <class T> inline constexpr bool is_optional = false;
 template <class T> inline constexpr bool is_optional<std::optional<T>> = true;
 
+/** @brief Whether a member of type M can be required. A std::optional says its key may be absent. */
+template <class M> inline constexpr bool is_requirable = !is_optional<M>;
+
 /**
- * @brief A key bound to a member of type M.
+ * @brief A key bound to a member of type M, as returned by Struct::add to chain modifiers on.
  */
 template <class T, Convertible M>
 struct Member : MemberBase<T> {
+    /**
+     * @brief Makes an absent key an error, instead of a warning.
+     *
+     * Only checked when the struct holding this member is read: if its own key is absent, nothing
+     * inside it is required. Mark that key required too to enforce both.
+     */
+    Member<T, M>& required() {
+        static_assert(is_requirable<M>, CORD_COMPILE_ERROR(
+            "A std::optional member can't be required(): its type already says the key may be absent.\n"
+            "Remove .required(), or make the member a plain type instead of a std::optional."));
+        this->presence = Presence::Required;
+        return *this;
+    }
+    
+    // This is a cord internal method
     bool read(const Node& node, T& out, Context& ctx) const override {
         return Converter<M>::read(node, out.*field, ctx);
     }
-
+    
+    // This is a cord internal method
     bool write(const T& in, Object& out, Context& ctx) const override {
         const M& value = in.*field;
         if constexpr (is_optional<M>) {
@@ -86,10 +105,13 @@ class Struct {
 public:
     /**
      * @brief Binds a key to a member. An unsupported member type is a compile error.
+     * @return The added Member<T, M>&, to chain modifiers on: `s.add("port", &Config::port).required()`.
      */
+    // decltype(auto), not Member<T, M>&: naming it would reject a bad M before the static_assert below,
+    // and hide its message behind "no matching function".
     template <class M>
-    void add(std::string_view key, M T::* field) {
-        // TODO(v2.1): check the key follows the grammar's KEY rule (docs/grammar.md), not `true`/`false`,
+    decltype(auto) add(std::string_view key, M T::* field) {
+        // TODO(v2.2): check the key follows the grammar's KEY rule (docs/grammar.md), not `true`/`false`,
         // and isn't added twice. A bad key reads as unknown and writes a file that can't be parsed back.
 
         // A plain bool, or compilers follow the message with a long explanation of the concept.
@@ -101,24 +123,19 @@ public:
 
         // Keeps a bad type from adding more errors after the one above.
         if constexpr (convertible) {
-            auto member = std::make_unique<Member<T, M>>();
+            std::unique_ptr<Member<T, M>> member = std::make_unique<Member<T, M>>();
+            auto m_ref = member.get();
             member->key = key;
             member->field = field;
             if constexpr (is_optional<M>)
                 member->presence = Presence::Optional;
             _members.push_back(std::move(member));
+            return *m_ref;
         }
     }
 
-    /**
-     * @brief Fills out from an object's entries, reporting problems to the context.
-     *
-     * An absent key keeps the member's initializer, and warns unless the member is a std::optional.
-     * An unknown key warns and is skipped.
-     * For a duplicate key the last one wins, and each repeat warns.
-     *
-     * @return false if a value could not be converted. The others are still read and reported.
-     */
+    // This is a cord internal method
+    // Returns false if any member failed, the others are still read and reported. parse<T> then gives no value.
     bool read(const Object& object, T& out, Context& ctx) const {
         _warnAboutEntries(object, ctx);
 
@@ -126,19 +143,23 @@ public:
         for (const auto& member : _members) {
             const Entry* last = _findLast(object, member->key);
 
-            if (last == nullptr) {
-                ctx.pushKey(member->key);
-                if (member->presence != Presence::Optional)
-                    ctx.warning("Absent key, keeping its default");
-            } else {
+            if (last != nullptr) {
                 ctx.pushKey(member->key, *last);
                 if (!member->read(last->value, out, ctx)) ok = false;
+            } else {
+                ctx.pushKey(member->key);
+                switch (member->presence) {
+                    case Presence::Optional: break;
+                    case Presence::Plain:    { ctx.warning("Absent key, keeping its default"); break; }
+                    case Presence::Required: { ctx.error("Required key is absent"); ok = false; break; }
+                }
             }
             ctx.popPath();
         }
         return ok;
     }
 
+    // This is a cord internal method
     bool write(const T& in, Object& out, Context& ctx) const {
         bool ok = true;
         for (const auto& member : _members) {

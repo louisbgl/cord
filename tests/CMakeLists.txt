@@ -33,19 +33,17 @@ catch_discover_tests(cord_tests)
 add_executable(error_gallery error_gallery.cpp)
 target_link_libraries(error_gallery PRIVATE cord)
 
-# Compile-fail tests: verify unsupported types are rejected at compile time
-set(COMPILE_FAIL_TESTS)
+# Compile-fail tests: code cord must refuse, with its own message and not just any compiler error.
+# Each one is a target left out of the normal build. ctest builds it, and looks for the message in the output.
+function(cord_add_compile_fail_test name message)
+    add_library(compile_fail_${name} OBJECT EXCLUDE_FROM_ALL compile_fail/${name}.cpp)
+    target_link_libraries(compile_fail_${name} PRIVATE cord)
+    add_test(NAME "compile_fail: ${name}"
+        COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target compile_fail_${name} --config $<CONFIG>)
+    set_tests_properties("compile_fail: ${name}" PROPERTIES
+        PASS_REGULAR_EXPRESSION "${message}"
+        RESOURCE_LOCK cord_build_dir) # ctest -j must not run two builds in the same folder
+endfunction()
 
-foreach(CF_TEST ${COMPILE_FAIL_TESTS})
-    try_compile(
-        COMPILED_${CF_TEST}
-        SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/${CF_TEST}.cpp
-        CXX_STANDARD 20
-        LINK_LIBRARIES cord
-    )
-    if(COMPILED_${CF_TEST})
-        message(FATAL_ERROR "Compile-fail test '${CF_TEST}' should not compile but did.")
-    else()
-        message(STATUS "Compile-fail test '${CF_TEST}': OK (correctly rejected)")
-    endif()
-endforeach()
+cord_add_compile_fail_test(unsupported_member "This member's type can't be read")
+cord_add_compile_fail_test(required_optional "A std::optional member can't be required")
