@@ -1,0 +1,4 @@
+# name and database are missing, and they are required: errors
+# max_players is missing too, but it has a default: only a warning
+# replica could have been left out, but now that it's here it needs a host: error
+replica = { port = 5433 }

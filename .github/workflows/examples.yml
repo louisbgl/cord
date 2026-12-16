@@ -24,3 +24,4 @@ jobs:
           ./build/examples/basic/basic
           ./build/examples/roundtrip/roundtrip
           ./build/examples/nested/nested
+          ./build/examples/modifiers/modifiers

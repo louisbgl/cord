@@ -401,11 +401,13 @@ cmake -S . -B build && cmake --build build
 
 ./build/examples/basic/basic
 ./build/examples/nested/nested
+./build/examples/modifiers/modifiers
 ./build/examples/roundtrip/roundtrip
 ```
 
 - **[basic](examples/basic/)**: one struct, one `describe`, parse a file.
 - **[nested](examples/nested/)**: structs inside structs, and a vector of structs.
+- **[modifiers](examples/modifiers/)**: required, plain and optional keys, and a config that gets refused.
 - **[roundtrip](examples/roundtrip/)**: read settings, change them, write them back with `writeFile`.
 
 ## Building and testing

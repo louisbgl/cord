@@ -1,0 +1,4 @@
+# Every required key is there. motd and replica are optional, so leaving them out is fine
+name = "my server"
+max_players = 32
+database = { host = "localhost", port = 5432 }
