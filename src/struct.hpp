@@ -30,7 +30,7 @@ enum class Presence {
     Plain,      ///< Warns.
     Optional,   ///< Silent: a std::optional member, absent means empty.
     Required,   ///< Error: the config is invalid.
-    // Defaulted,
+    Defaulted,  ///< Silent: the initializer is the expected value.
 };
 
 /**
@@ -52,9 +52,6 @@ struct MemberBase {
 /** @brief Whether T is a std::optional. The standard library has no trait for it. */
 template <class T> inline constexpr bool is_optional = false;
 template <class T> inline constexpr bool is_optional<std::optional<T>> = true;
-
-/** @brief Whether a member of type M can be required. A std::optional says its key may be absent. */
-template <class M> inline constexpr bool is_requirable = !is_optional<M>;
 
 /**
  * @brief A key bound to a member of type M.
@@ -100,12 +97,30 @@ public:
      * inside it is required. Mark that key required too to enforce both.
      */
     MemberHandle<T, M, Presence::Required> required() {
-        // TODO(v2.2): static_assert on P, to refuse a member that is already defaulted()
-        static_assert(is_requirable<M>, CORD_COMPILE_ERROR(
+        static_assert(P != Presence::Optional, CORD_COMPILE_ERROR(
             "A std::optional member can't be required(): its type already says the key may be absent.\n"
             "Remove .required(), or make the member a plain type instead of a std::optional."));
+        static_assert(P != Presence::Defaulted, CORD_COMPILE_ERROR(
+            "A member can't be both required() and defaulted(): one says the key must be there,\n"
+            "the other that it may be absent. Keep only one of them."));
         _member->presence = Presence::Required;
         return MemberHandle<T, M, Presence::Required>(_member);
+    }
+
+    /**
+     * @brief Makes an absent key silent: the member keeps its initializer, with no warning.
+     *
+     * For a member whose initializer is a good value, so that leaving its key out is expected.
+     */
+    MemberHandle<T, M, Presence::Defaulted> defaulted() {
+        static_assert(P != Presence::Optional, CORD_COMPILE_ERROR(
+            "A std::optional member can't be defaulted(): it is already silent when its key is absent.\n"
+            "Remove .defaulted(), the std::optional is enough."));
+        static_assert(P != Presence::Required, CORD_COMPILE_ERROR(
+            "A member can't be both required() and defaulted(): one says the key must be there,\n"
+            "the other that it may be absent. Keep only one of them."));
+        _member->presence = Presence::Defaulted;
+        return MemberHandle<T, M, Presence::Defaulted>(_member);
     }
 
 private:
@@ -169,6 +184,7 @@ public:
                 ctx.pushKey(member->key);
                 switch (member->presence) {
                     case Presence::Optional: break;
+                    case Presence::Defaulted: break;
                     case Presence::Plain:    { ctx.warning("Absent key, keeping its default"); break; }
                     case Presence::Required: { ctx.error("Required key is absent"); ok = false; break; }
                 }

@@ -21,7 +21,10 @@ struct Config {
 
 void describe(cord::Struct<Database>& s) {
     s.add("host", &Database::host).required();
-    s.add("port", &Database::port);
+
+    // Absent, it's silent: 5432 is the usual port, leaving it out is normal, not worth a warning
+    // required() and defaulted() together don't compile, they contradict each other
+    s.add("port", &Database::port).defaulted();
 }
 
 void describe(cord::Struct<Config>& s) {

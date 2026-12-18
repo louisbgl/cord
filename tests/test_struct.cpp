@@ -131,6 +131,20 @@ void describe(Struct<Network>& s) {
     s.add("peers", &Network::peers).required();
 }
 
+struct Tuning {
+    int threads = 4;
+    int retries = 3;
+    Pos origin;
+    std::vector<int> ports = {80};
+};
+
+void describe(Struct<Tuning>& s) {
+    s.add("threads", &Tuning::threads).defaulted();
+    s.add("retries", &Tuning::retries);
+    s.add("origin", &Tuning::origin).defaulted();
+    s.add("ports", &Tuning::ports).defaulted();
+}
+
 struct Counted {
     int a = 0;
 };
@@ -471,6 +485,32 @@ TEST_CASE("Required members", "[struct][required]") {
     SECTION("an empty array is present") {
         BIND(Network, "main = { host = \"x\", port = 1 }\nplain = { host = \"x\", port = 1 }\npeers = []", true);
         CHECK(bound.out.peers.empty());
+    }
+}
+
+TEST_CASE("Defaulted members", "[struct][defaulted]") {
+    SECTION("absent, they are silent and keep their initializer") {
+        BIND(Tuning, "retries = 5", true);
+        CHECK(bound.out.threads == 4);
+        CHECK(bound.out.ports == std::vector<int>{80});
+    }
+    SECTION("only plain members still warn") {
+        BIND(Tuning, "", true, "warning 0:0 retries");
+    }
+    SECTION("present, they are read like any member") {
+        BIND(Tuning, "threads = 8\nretries = 5\nports = []", true);
+        CHECK(bound.out.threads == 8);
+        CHECK(bound.out.ports.empty());
+    }
+    SECTION("a bad value is still an error") {
+        BIND(Tuning, "threads = \"x\"\nretries = 5", false, "error 1:11 threads");
+    }
+    SECTION("an absent defaulted struct is silent, nothing inside it is looked for") {
+        BIND(Tuning, "retries = 5", true);
+        CHECK(bound.out.origin.x == 0.5);
+    }
+    SECTION("inside a present struct, its own keys still warn") {
+        BIND(Tuning, "retries = 5\norigin = { x = 1 }", true, "warning 0:0 origin.y");
     }
 }
 

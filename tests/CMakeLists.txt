@@ -47,3 +47,6 @@ endfunction()
 
 cord_add_compile_fail_test(unsupported_member "This member's type can't be read")
 cord_add_compile_fail_test(required_optional "A std::optional member can't be required")
+cord_add_compile_fail_test(defaulted_optional "A std::optional member can't be defaulted")
+cord_add_compile_fail_test(required_defaulted "A member can't be both required")
+cord_add_compile_fail_test(defaulted_required "A member can't be both required")
