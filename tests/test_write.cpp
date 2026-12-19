@@ -100,6 +100,18 @@ void describe(cord::Struct<Holes>& s) {
 }
 
 /** Prints a write result for a failure message. */
+struct Limits {
+    int port = 80;
+    std::optional<int> timeout;
+};
+
+void describe(cord::Struct<Limits>& s) {
+    const auto positive = [](const int& value) { return value > 0 ? "" : "Must be positive"; };
+    const auto small = [](const int& value) { return value < 1000 ? "" : "Must be under 1000"; };
+    s.add("port", &Limits::port).check(positive).check(small);
+    s.add("timeout", &Limits::timeout).check(positive);
+}
+
 std::string trace(const cord::Result<std::string>& result) {
     std::string text = "text: " + (result.value ? show(*result.value) : std::string("empty")) + "\ndiagnostics:";
     for (const cord::Diagnostic& diagnostic : result.diagnostics) text += "\n  " + cord::toString(diagnostic);
@@ -296,6 +308,36 @@ TEST_CASE("Values the grammar can't hold are write errors", "[write]") {
         CHECK_FALSE(result.value.has_value());
         REQUIRE(result.diagnostics.size() == 1);
         CHECK(result.diagnostics[0].path == "entities[1].pos.x");
+    }
+}
+
+TEST_CASE("Checks run before writing", "[write][check]") {
+    SECTION("values that pass are written") {
+        const auto result = cord::write(Limits{.port = 80, .timeout = 5});
+        INFO(trace(result));
+        REQUIRE(result.value.has_value());
+        CHECK(*result.value == "port = 80\ntimeout = 5\n");
+    }
+    SECTION("a value that fails is a write error with its path, and nothing is written") {
+        const auto result = cord::write(Limits{.port = 0, .timeout = std::nullopt});
+        INFO(trace(result));
+        CHECK_FALSE(result.value.has_value());
+        REQUIRE(result.diagnostics.size() == 1);
+        CHECK(result.diagnostics[0].path == "port");
+        CHECK(result.diagnostics[0].message == "Must be positive");
+    }
+    SECTION("every failing check of every member is reported") {
+        const auto result = cord::write(Limits{.port = -5000, .timeout = -1});
+        INFO(trace(result));
+        REQUIRE(result.diagnostics.size() == 2);
+        CHECK(result.diagnostics[0].message == "Must be positive");
+        CHECK(result.diagnostics[1].path == "timeout");
+    }
+    SECTION("an empty optional is not checked, and writes no key") {
+        const auto result = cord::write(Limits{.port = 1, .timeout = std::nullopt});
+        INFO(trace(result));
+        REQUIRE(result.value.has_value());
+        CHECK(*result.value == "port = 1\n");
     }
 }
 

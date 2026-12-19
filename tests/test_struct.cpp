@@ -145,6 +145,38 @@ void describe(Struct<Tuning>& s) {
     s.add("ports", &Tuning::ports).defaulted();
 }
 
+std::string positive(const int& value) {
+    return value > 0 ? "" : "Must be positive";
+}
+
+std::string even(const int& value) {
+    return value % 2 == 0 ? "" : "Must be even";
+}
+
+struct Checked {
+    int port = 1;
+    int workers = 2;
+    int level = 0; // fails its own check, to tell when the check runs
+    std::optional<int> timeout;
+    std::string name = "x";
+    std::vector<int> ports;
+    Pos origin;
+};
+
+void describe(Struct<Pos>& s);
+
+void describe(Struct<Checked>& s) {
+    s.add("port", &Checked::port).check(positive);
+    s.add("workers", &Checked::workers).check(positive).check(even).defaulted();
+    s.add("level", &Checked::level).check(positive).defaulted();
+    s.add("timeout", &Checked::timeout).check(positive);
+    s.add("name", &Checked::name).required().check([](const std::string& name) { return name.empty() ? "Can't be empty" : ""; });
+    s.add("ports", &Checked::ports).defaulted().check([](const std::vector<int>& ports) {
+        return ports.size() <= 2 ? std::string{} : "At most 2, got " + std::to_string(ports.size());
+    });
+    s.add("origin", &Checked::origin).defaulted().check([](const Pos& pos) { return pos.x <= pos.y ? "" : "x must not be above y"; });
+}
+
 struct Counted {
     int a = 0;
 };
@@ -171,7 +203,7 @@ struct Bound {
  * @brief Parses the source, then binds its tree to T through T's describe().
  */
 template <class T>
-Bound<T> bind(std::string_view source) {
+Bound<T> bindSource(std::string_view source) {
     const cord::ParseResult parsed = Parser(source).parse();
     INFO(show(source));
     REQUIRE(parsed.diagnostics.empty());
@@ -219,7 +251,7 @@ concept CanAdd = requires(Struct<T>& s, M T::* field) { s.add("key", field); };
 
 /** Binds the source: read returned `expected_ok`, and these are all the diagnostics. Leaves `bound` to check. */
 #define BIND(T, source, expected_ok, ...)                                   \
-    const Bound<T> bound = bind<T>(source);                                 \
+    const Bound<T> bound = bindSource<T>(source);                                 \
     INFO(trace(source, bound.ctx));                                         \
     CHECK(bound.ok == (expected_ok));                                       \
     CHECK(summary(bound.ctx) == std::vector<std::string>{__VA_ARGS__})
@@ -511,6 +543,42 @@ TEST_CASE("Defaulted members", "[struct][defaulted]") {
     }
     SECTION("inside a present struct, its own keys still warn") {
         BIND(Tuning, "retries = 5\norigin = { x = 1 }", true, "warning 0:0 origin.y");
+    }
+}
+
+TEST_CASE("Checks", "[struct][check]") {
+    SECTION("a value that passes is read like any other") {
+        BIND(Checked, "port = 3\nname = \"a\"\ntimeout = 5\nports = [1, 2]", true);
+        CHECK(bound.out.port == 3);
+        CHECK(bound.out.timeout == 5);
+    }
+    SECTION("a value that fails is an error at the value, with the check's message") {
+        BIND(Checked, "port = 0\nname = \"a\"", false, "error 1:8 port");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must be positive");
+    }
+    SECTION("each failing check is reported, in order, and the other keys are still read") {
+        BIND(Checked, "port = 1\nname = \"a\"\nworkers = -3", false, "error 3:11 workers", "error 3:11 workers");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must be positive");
+        CHECK(bound.ctx.diagnostics()[1].message == "Must be even");
+    }
+    SECTION("they don't run on a value that could not be read") {
+        BIND(Checked, "port = 1\nname = \"a\"\nlevel = \"x\"", false, "error 3:9 level");
+        CHECK(bound.ctx.diagnostics()[0].message == "Expected an integer");
+    }
+    SECTION("they don't run on an absent key: the initializer is kept as it is") {
+        BIND(Checked, "name = \"a\"", true, "warning 0:0 port");
+        CHECK(bound.out.level == 0);
+    }
+    SECTION("an optional is checked on its value, only when it is present") {
+        BIND(Checked, "port = 1\nname = \"a\"\ntimeout = -1", false, "error 3:11 timeout");
+    }
+    SECTION("they work with any member type: string, vector, struct") {
+        BIND(Checked, "port = 1\nname = \"\"\nports = [1, 2, 3]\norigin = { x = 2, y = 1 }", false,
+            "error 2:8 name", "error 3:9 ports", "error 4:10 origin");
+        CHECK(bound.ctx.diagnostics()[1].message == "At most 2, got 3");
+    }
+    SECTION("a check chains with presence modifiers, before or after them") {
+        BIND(Checked, "port = 1", false, "error 0:0 name");
     }
 }
 

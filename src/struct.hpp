@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -53,13 +54,27 @@ struct MemberBase {
 template <class T> inline constexpr bool is_optional = false;
 template <class T> inline constexpr bool is_optional<std::optional<T>> = true;
 
+/** @brief The type a member's checks receive: M itself, or the value inside for a std::optional. */
+template <class M> struct checked { using type = M; };
+template <class M> struct checked<std::optional<M>> { using type = M; };
+template <class M> using checked_t = typename checked<M>::type;
+
 /**
  * @brief A key bound to a member of type M.
  */
 template <class T, Convertible M>
 struct Member : MemberBase<T> {
     bool read(const Node& node, T& out, Context& ctx) const override {
-        return Converter<M>::read(node, out.*field, ctx);
+        bool ok = Converter<M>::read(node, out.*field, ctx);
+        if (!ok) return false;
+        for (const auto& fn : checks_fns) {
+            std::string msg = fn(_checked(out.*field));
+            if (!msg.empty()) {
+                ok = false;
+                ctx.error(node, msg);
+            }
+        }
+        return ok;
     }
     
     bool write(const T& in, Object& out, Context& ctx) const override {
@@ -67,6 +82,15 @@ struct Member : MemberBase<T> {
         if constexpr (is_optional<M>) {
             if (!value.has_value()) return true; // absent optional: no key at all
         }
+        bool ok = true;
+        for (const auto& fn : checks_fns) {
+            std::string msg = fn(_checked(value));
+            if (!msg.empty()) {
+                ctx.error(msg);
+                ok = false;
+            }
+        }
+        if (!ok) return false;
         Node node;
         if (!Converter<M>::write(value, node, ctx)) return false;
         out.push_back(Entry{.key = this->key, .value = std::move(node)});
@@ -74,6 +98,16 @@ struct Member : MemberBase<T> {
     }
 
     M T::* field = nullptr;
+    std::vector<std::function<std::string(const checked_t<M>&)>> checks_fns = {};
+
+private:
+    // What the checks look at: the value itself, or the one inside a std::optional, which must not be empty.
+    static const checked_t<M>& _checked(const M& value) {
+        if constexpr (is_optional<M>)
+            return *value;
+        else
+            return value;
+    }
 };
 
 /**
@@ -121,6 +155,20 @@ public:
             "the other that it may be absent. Keep only one of them."));
         _member->presence = Presence::Defaulted;
         return MemberHandle<T, M, Presence::Defaulted>(_member);
+    }
+
+    /**
+     * @brief Adds a check of your own: it returns an empty string if the value is fine, else the error message.
+     *
+     * Runs after the value was read successfully, and before it is written. Each failed check is an
+     * error at the value. On a std::optional, it receives the value inside, and only runs when there is one.
+     * Never runs on an absent key: the initializer is kept as it is.
+     *
+     * `s.add("port", &Config::port).check([](const int& port) { return port > 0 ? "" : "Must be positive"; })`
+     */
+    MemberHandle<T, M, P> check(std::function<std::string(const checked_t<M>&)> check) {
+        _member->checks_fns.push_back(std::move(check));
+        return *this;
     }
 
 private:

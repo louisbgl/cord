@@ -70,7 +70,7 @@ struct Database {
 
 void describe(cord::Struct<Database>& s) {
     s.add("host", &Database::host).required();
-    s.add("port", &Database::port);
+    s.add("port", &Database::port).check([](const int& port) { return port > 0 ? "" : "Must be positive"; });
 }
 
 /** One member of type T under the key `value`, so converter cases show no absent-key noise. */
@@ -133,15 +133,15 @@ void printSource(std::string_view source) {
 }
 
 template <class T>
-void bind(std::string_view source) {
+void bindSource(std::string_view source) {
     printSource(source);
     printDiagnostics(source, cord::parse<T>(source).diagnostics);
 }
 
-void syntax(std::string_view source) { bind<Server>(source); }
+void syntax(std::string_view source) { bindSource<Server>(source); }
 
 template <class T>
-void value(std::string_view literal) { bind<Single<T>>("value = " + std::string(literal)); }
+void value(std::string_view literal) { bindSource<Single<T>>("value = " + std::string(literal)); }
 
 template <class T>
 void write(std::string_view what, const T& config) {
@@ -252,22 +252,25 @@ int main() {
     value<Pos>("{\n  x = 1,\n  y = \"2\"\n}");
 
     section("Struct: keys");
-    bind<Server>("port = 1");
-    bind<Server>("name = \"x\"\nport = 1\nratio = 1.5\nverbose = true\nextra = 2");
-    bind<Server>("name = \"x\"\nport = 1\nport = 2\nratio = 1.5\nverbose = true");
-    bind<World>("entities = []");
+    bindSource<Server>("port = 1");
+    bindSource<Server>("name = \"x\"\nport = 1\nratio = 1.5\nverbose = true\nextra = 2");
+    bindSource<Server>("name = \"x\"\nport = 1\nport = 2\nratio = 1.5\nverbose = true");
+    bindSource<World>("entities = []");
 
     section("Struct: required keys");
-    bind<Database>("port = 1");
+    bindSource<Database>("port = 1");
     value<std::vector<Database>>("[{ host = \"a\", port = 1 }, { port = 2 }]");
 
+    section("Struct: checks (the message is the user's)");
+    bindSource<Database>("host = \"a\"\nport = -1");
+
     section("Struct: nested paths");
-    bind<World>("entities = [\n  { name = \"a\", pos = { x = 1, y = true } },\n  { name = 2 },\n]");
-    bind<World>("entities = [{ name = \"a\", pos = { x = 1, y = 2, z = 3 } }]");
-    bind<World>("entities = []\nseed = \"random\"");
+    bindSource<World>("entities = [\n  { name = \"a\", pos = { x = 1, y = true } },\n  { name = 2 },\n]");
+    bindSource<World>("entities = [{ name = \"a\", pos = { x = 1, y = 2, z = 3 } }]");
+    bindSource<World>("entities = []\nseed = \"random\"");
 
     section("Struct: everything at once");
-    bind<Server>("port = \"x\"\nport = true\nratio = \"y\"\nextra = 1");
+    bindSource<Server>("port = \"x\"\nport = true\nratio = \"y\"\nextra = 1");
 
     section("Writer");
     write("NaN", Single<double>{std::nan("")});
