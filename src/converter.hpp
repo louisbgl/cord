@@ -14,6 +14,7 @@
 
 #include "context.hpp"
 #include "node.hpp"
+#include "traits.hpp"
 
 namespace cord {
 
@@ -44,16 +45,6 @@ template <class T>
 concept Convertible = requires(const Node& node, T& out, Context& ctx) {
     { Converter<T>::read(node, out, ctx) } -> std::same_as<bool>;
 };
-
-/** @brief An integer type holding numbers. `bool` and the character types do not count. */
-template <class T>
-concept Integer = std::integral<T>
-    && !std::same_as<T, bool>
-    && !std::same_as<T, char>
-    && !std::same_as<T, wchar_t>
-    && !std::same_as<T, char8_t>
-    && !std::same_as<T, char16_t>
-    && !std::same_as<T, char32_t>;
 
 template <>
 struct Converter<bool> {

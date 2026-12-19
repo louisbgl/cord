@@ -13,6 +13,7 @@
 #include "context.hpp"
 #include "converter.hpp"
 #include "node.hpp"
+#include "traits.hpp"
 
 // Makes a static_assert message stand out in the compiler's output. Takes a string literal.
 #define CORD_COMPILE_ERROR(message)                                                         \
@@ -50,15 +51,6 @@ struct MemberBase {
     std::string key;
     Presence presence = Presence::Plain;
 };
-
-/** @brief Whether T is a std::optional. The standard library has no trait for it. */
-template <class T> inline constexpr bool is_optional = false;
-template <class T> inline constexpr bool is_optional<std::optional<T>> = true;
-
-/** @brief The type a member's checks receive: M itself, or the value inside for a std::optional. */
-template <class M> struct checked { using type = M; };
-template <class M> struct checked<std::optional<M>> { using type = M; };
-template <class M> using checked_t = typename checked<M>::type;
 
 /**
  * @brief A key bound to a member of type M.

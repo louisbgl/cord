@@ -5,6 +5,8 @@
 #include <type_traits>
 #include <utility>
 
+#include "traits.hpp"
+
 namespace cord {
 
 // A number as people write it: the shortest text that reads back to the same value, so 0.5 and not
