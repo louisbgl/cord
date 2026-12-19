@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "checks.hpp"
 #include "context.hpp"
 #include "converter.hpp"
 #include "node.hpp"
@@ -169,6 +170,11 @@ public:
     MemberHandle<T, M, P> check(std::function<std::string(const checked_t<M>&)> check) {
         _member->checks_fns.push_back(std::move(check));
         return *this;
+    }
+
+    template <class B>
+    MemberHandle<T, M, P> min(B bound) {
+        return check(cord::min(bound));
     }
 
 private:

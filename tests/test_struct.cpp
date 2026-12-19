@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -175,6 +176,24 @@ void describe(Struct<Checked>& s) {
         return ports.size() <= 2 ? std::string{} : "At most 2, got " + std::to_string(ports.size());
     });
     s.add("origin", &Checked::origin).defaulted().check([](const Pos& pos) { return pos.x <= pos.y ? "" : "x must not be above y"; });
+}
+
+struct Bounded {
+    int port = 80;
+    unsigned workers = 1;
+    double ratio = 1;
+    std::optional<int> timeout;
+    std::uint8_t level = 5;
+    int custom = 10;
+};
+
+void describe(Struct<Bounded>& s) {
+    s.add("port", &Bounded::port).min(1).defaulted();
+    s.add("workers", &Bounded::workers).min(-1).defaulted();
+    s.add("ratio", &Bounded::ratio).min(0.5).defaulted();
+    s.add("timeout", &Bounded::timeout).min(3);
+    s.add("level", &Bounded::level).min(2).defaulted();
+    s.add("custom", &Bounded::custom).check(cord::min(5)).defaulted();
 }
 
 struct Counted {
@@ -579,6 +598,34 @@ TEST_CASE("Checks", "[struct][check]") {
     }
     SECTION("a check chains with presence modifiers, before or after them") {
         BIND(Checked, "port = 1", false, "error 0:0 name");
+    }
+}
+
+TEST_CASE("min() on numbers", "[struct][check][min]") {
+    SECTION("the bound itself passes") {
+        BIND(Bounded, "port = 1\nratio = 0.5\ntimeout = 3\nlevel = 2\ncustom = 5", true);
+    }
+    SECTION("below the bound is an error, with both values in the message") {
+        BIND(Bounded, "port = 0", false, "error 1:8 port");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must be at least 1, got 0");
+    }
+    SECTION("a float bound prints as written") {
+        BIND(Bounded, "ratio = 0.25", false, "error 1:9 ratio");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must be at least 0.5, got 0.25");
+    }
+    SECTION("a negative bound on an unsigned member compares as numbers, not as bits") {
+        BIND(Bounded, "workers = 0", true);
+    }
+    SECTION("a small integer type prints as a number, not as a character") {
+        BIND(Bounded, "level = 1", false, "error 1:9 level");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must be at least 2, got 1");
+    }
+    SECTION("an optional is checked on its value") {
+        BIND(Bounded, "timeout = 2", false, "error 1:11 timeout");
+    }
+    SECTION("cord::min() is the same check, for check()") {
+        BIND(Bounded, "custom = 4", false, "error 1:10 custom");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must be at least 5, got 4");
     }
 }
 
