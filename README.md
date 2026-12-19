@@ -420,6 +420,8 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
+`scripts/test.sh` does all three, with the tests turned on. Arguments go to ctest: `scripts/test.sh -R min`.
+
 `./build/tests/error_gallery` prints every error and warning message cord can produce.
 
 Coverage (needs `lcov`):
