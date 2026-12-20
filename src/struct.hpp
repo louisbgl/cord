@@ -158,16 +158,31 @@ public:
         return *this;
     }
 
+    /**
+     * @brief Checks the value is at least bound: a number itself, a string's length, a vector's size.
+     *
+     * Same as check(cord::min(bound)), see cord::min for the details.
+     */
     template <class B>
     MemberHandle<T, M, P> min(B bound) {
         return check(cord::min(bound));
     }
 
+    /**
+     * @brief Checks the value is at most bound: a number itself, a string's length, a vector's size.
+     *
+     * Same as check(cord::max(bound)), see cord::max for the details.
+     */
     template <class B>
     MemberHandle<T, M, P> max(B bound) {
         return check(cord::max(bound));
     }
 
+    /**
+     * @brief Checks the value is one of the choices: `.oneOf({"easy", "normal", "hard"})`.
+     *
+     * Same as check(cord::oneOf(choices)), see cord::oneOf for the details.
+     */
     template <class E>
     MemberHandle<T, M, P> oneOf(std::initializer_list<E> choices) {
         return check(cord::oneOf(choices));
