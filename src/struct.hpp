@@ -197,6 +197,16 @@ public:
         return *this;
     }
 
+    /**
+     * @brief Runs a check on every element of a vector: `.each(cord::min(1))`.
+     *
+     * Same as check(cord::each(elem_check)), see cord::each for the details.
+     */
+    template <class F>
+    MemberHandle<T, M, P> each(F elem_check) {
+        return check(cord::each(elem_check));
+    }
+
 private:
     Member<T, M>* _member;
 };

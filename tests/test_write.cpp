@@ -112,6 +112,14 @@ void describe(cord::Struct<Limits>& s) {
     s.add("timeout", &Limits::timeout).check(positive);
 }
 
+struct Tagged {
+    std::vector<int> tags;
+};
+
+void describe(cord::Struct<Tagged>& s) {
+    s.add("tags", &Tagged::tags).each(cord::min(1));
+}
+
 std::string trace(const cord::Result<std::string>& result) {
     std::string text = "text: " + (result.value ? show(*result.value) : std::string("empty")) + "\ndiagnostics:";
     for (const cord::Diagnostic& diagnostic : result.diagnostics) text += "\n  " + cord::toString(diagnostic);
@@ -339,6 +347,14 @@ TEST_CASE("Checks run before writing", "[write][check]") {
         REQUIRE(result.value.has_value());
         CHECK(*result.value == "port = 1\n");
     }
+}
+
+TEST_CASE("each() runs before writing too", "[write][check][each]") {
+    const auto result = cord::write(Tagged{.tags = {1, 0}});
+    INFO(trace(result));
+    CHECK_FALSE(result.value.has_value());
+    REQUIRE(result.diagnostics.size() == 1);
+    CHECK(result.diagnostics[0].message == "[1] Must be at least 1, got 0");
 }
 
 TEST_CASE("writeFile writes the config to disk", "[write][file]") {

@@ -2,6 +2,7 @@
 
 #include <charconv>
 #include <concepts>
+#include <cstddef>
 #include <initializer_list>
 #include <string>
 #include <string_view>
@@ -136,6 +137,57 @@ auto oneOf(std::initializer_list<E> choices) {
         for (const E& choice : choices) list += (list.empty() ? "" : ", ") + valueText(choice);
         return "Must be one of " + list + ", got " + valueText(value);
     };
+}
+
+/**
+ * @brief What cord::each() returns. A named type and not a lambda: that's how an Each inside another one
+ * is recognized, so that its failures each get the outer index too, see items().
+ */
+template <class F>
+struct Each {
+    F check;
+
+    /** @brief One message per failing element, each starting with its index path. */
+    template <class V>
+    std::vector<std::string> items(const std::vector<V>& values) const {
+        std::vector<std::string> failures;
+        for (std::size_t i = 0; i < values.size(); i++) {
+            const std::string index = "[" + std::to_string(i) + "]";
+            // A nested Each hands over its failures one by one, so each gets this index too. Joined
+            // into one string, only the first would.
+            if constexpr (requires { check.items(values[i]); }) {
+                for (const std::string& failure : check.items(values[i])) failures.push_back(index + failure);
+            } else {
+                const std::string failure = check(values[i]);
+                if (!failure.empty()) failures.push_back(index + " " + failure);
+            }
+        }
+        return failures;
+    }
+
+    /** @brief The check itself, as check() calls it: every failure, joined by "; ". */
+    template <class V>
+    std::string operator()(const std::vector<V>& values) const {
+        std::string joined = "";
+        for (const std::string& failure : items(values)) {
+            if (!joined.empty()) joined += "; ";
+            joined += failure;
+        }
+        return joined;
+    }
+};
+
+/**
+ * @brief A check applied to every element of a vector: `.check(cord::each(cord::min(1)))`, or
+ * `.each(cord::min(1))` on the member. Takes any check, built-in or your own.
+ *
+ * Every failing element is reported in one error, after its index: `[1] Must be at least 1, got 0; [3] ...`.
+ * Nests for vectors of vectors, `cord::each(cord::each(cord::min(0)))`, with the full index: `[2][1] ...`.
+ * @return A callable for check(): an empty string if every element passes, else the error message.
+ */
+template <class F>
+auto each(F check) {
+    return Each<F>{check};
 }
 
 } // namespace cord

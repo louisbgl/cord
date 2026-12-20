@@ -252,6 +252,24 @@ void describe(Struct<Chosen>& s) {
     s.add("custom", &Chosen::custom).check(cord::oneOf({1, 2})).defaulted();
 }
 
+struct Lists {
+    std::vector<int> tags;
+    std::vector<std::vector<int>> grid;
+    std::vector<std::vector<std::vector<int>>> cube;
+    std::optional<std::vector<std::string>> names;
+    std::vector<std::string> modes;
+    std::vector<int> custom;
+};
+
+void describe(Struct<Lists>& s) {
+    s.add("tags", &Lists::tags).each(cord::min(1)).defaulted();
+    s.add("grid", &Lists::grid).each(cord::each(cord::min(0))).defaulted();
+    s.add("cube", &Lists::cube).each(cord::each(cord::each(cord::min(0)))).defaulted();
+    s.add("names", &Lists::names).each(cord::max(3));
+    s.add("modes", &Lists::modes).each(cord::oneOf({"a", "b"})).max(2).defaulted();
+    s.add("custom", &Lists::custom).check(cord::each([](const int& v) { return v % 2 == 0 ? "" : "Must be even"; })).defaulted();
+}
+
 struct Counted {
     int a = 0;
 };
@@ -823,6 +841,39 @@ TEST_CASE("oneOf()", "[struct][check][oneOf]") {
     SECTION("cord::oneOf() is the same check, for check()") {
         BIND(Chosen, "custom = 3", false, "error 1:10 custom");
         CHECK(bound.ctx.diagnostics()[0].message == "Must be one of 1, 2, got 3");
+    }
+}
+
+TEST_CASE("each()", "[struct][check][each]") {
+    SECTION("passes when every element passes, and an empty vector always does") {
+        BIND(Lists, "tags = [1, 2]\ngrid = [[0], [], [1, 2]]\ncube = []\nnames = [\"ab\"]\nmodes = [\"a\"]", true);
+    }
+    SECTION("every failing element is reported in one error, after its index") {
+        BIND(Lists, "tags = [1, 0, 5, -2]", false, "error 1:8 tags");
+        CHECK(bound.ctx.diagnostics()[0].message == "[1] Must be at least 1, got 0; [3] Must be at least 1, got -2");
+    }
+    SECTION("nested, each failure has its full index") {
+        BIND(Lists, "grid = [[0, -1], [2], [-3, -4]]", false, "error 1:8 grid");
+        CHECK(bound.ctx.diagnostics()[0].message
+            == "[0][1] Must be at least 0, got -1; [2][0] Must be at least 0, got -3; [2][1] Must be at least 0, got -4");
+    }
+    SECTION("nested three times") {
+        BIND(Lists, "cube = [[[0, -1], [2]], [[3], [-4, -5]]]", false, "error 1:8 cube");
+        CHECK(bound.ctx.diagnostics()[0].message
+            == "[0][0][1] Must be at least 0, got -1; [1][1][0] Must be at least 0, got -4; [1][1][1] Must be at least 0, got -5");
+    }
+    SECTION("on an optional vector, only when it is present") {
+        BIND(Lists, "names = [\"abcd\", \"x\"]", false, "error 1:9 names");
+        CHECK(bound.ctx.diagnostics()[0].message == "[0] Must have at most 3 characters, got 4");
+    }
+    SECTION("takes any check, and chains with checks on the vector itself") {
+        BIND(Lists, "modes = [\"a\", \"c\", \"d\"]", false, "error 1:9 modes", "error 1:9 modes");
+        CHECK(bound.ctx.diagnostics()[0].message == "[1] Must be one of \"a\", \"b\", got \"c\"; [2] Must be one of \"a\", \"b\", got \"d\"");
+        CHECK(bound.ctx.diagnostics()[1].message == "Must have at most 2 elements, got 3");
+    }
+    SECTION("cord::each() takes your own checks too") {
+        BIND(Lists, "custom = [2, 3]", false, "error 1:10 custom");
+        CHECK(bound.ctx.diagnostics()[0].message == "[1] Must be even");
     }
 }
 

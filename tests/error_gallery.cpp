@@ -79,6 +79,7 @@ struct Limits {
     std::vector<int> tags;
     std::string mode = "easy";
     double ratio = 0.5;
+    std::vector<std::vector<int>> grid;
 };
 
 void describe(cord::Struct<Limits>& s) {
@@ -87,6 +88,7 @@ void describe(cord::Struct<Limits>& s) {
     s.add("tags", &Limits::tags).max(2).defaulted();
     s.add("mode", &Limits::mode).oneOf({"easy", "normal", "hard"}).defaulted();
     s.add("ratio", &Limits::ratio).oneOf({0.25, 0.5}).defaulted();
+    s.add("grid", &Limits::grid).each(cord::each(cord::min(0))).defaulted();
 }
 
 /** One member of type T under the key `value`, so converter cases show no absent-key noise. */
@@ -280,6 +282,7 @@ int main() {
     section("Struct: built-in checks");
     bindSource<Limits>("port = 0\nname = \"\"\ntags = [1, 2, 3]");
     bindSource<Limits>("port = 70000\nname = \"far too long\"\nmode = \"expert\"\nratio = 0.3");
+    bindSource<Limits>("grid = [[0, -1], [2], [-3, -4]]");
 
     section("Struct: checks (the message is the user's)");
     bindSource<Database>("host = \"a\"\nport = -1");
