@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "compile_error.hpp"
 #include "traits.hpp"
 
 namespace cord {
@@ -98,11 +99,24 @@ auto max(B bound) {
     };
 }
 
+// What an empty {} becomes in a call to oneOf(): it can't deduce a list type, but it can build an empty
+// struct. A list with elements can't, so only {} picks the overloads taking this.
+struct NoChoices {};
+
+// Never compiles, to say what's wrong with oneOf({}) instead of "no matching function"
+template <class Never = void>
+auto oneOf(NoChoices) {
+    static_assert(never<Never>, CORD_COMPILE_ERROR(
+        "oneOf({}) has no choices: no value could ever pass.\n"
+        "List the allowed values, e.g. oneOf({\"easy\", \"hard\"})."));
+    return [](const auto&) -> std::string { return ""; };
+}
+
 /**
  * @brief A check that the value is one of the choices: `.check(cord::oneOf({"easy", "hard"}))`, or
  * `.oneOf({"easy", "hard"})` on the member.
  *
- * Works on strings, integers and floats. An empty list doesn't compile: its type can't be deduced.
+ * Works on strings, integers and floats. An empty list is a compile error.
  * @return A callable for check(): an empty string if the value passes, else the error message.
  */
 template <class E>

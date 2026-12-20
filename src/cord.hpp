@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "compile_error.hpp"
 #include "context.hpp"
 #include "converter.hpp"
 #include "diagnostic.hpp"

@@ -50,3 +50,5 @@ cord_add_compile_fail_test(required_optional "A std::optional member can't be re
 cord_add_compile_fail_test(defaulted_optional "A std::optional member can't be defaulted")
 cord_add_compile_fail_test(required_defaulted "A member can't be both required")
 cord_add_compile_fail_test(defaulted_required "A member can't be both required")
+cord_add_compile_fail_test(oneof_empty "oneOf\\(\\{\\}\\) has no choices")
+cord_add_compile_fail_test(check_oneof_empty "oneOf\\(\\{\\}\\) has no choices")

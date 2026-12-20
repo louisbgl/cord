@@ -10,17 +10,11 @@
 #include <vector>
 
 #include "checks.hpp"
+#include "compile_error.hpp"
 #include "context.hpp"
 #include "converter.hpp"
 #include "node.hpp"
 #include "traits.hpp"
-
-// Makes a static_assert message stand out in the compiler's output. Takes a string literal.
-#define CORD_COMPILE_ERROR(message)                                                         \
-    "\n\n"                                                                                  \
-    "===================================== CORD =====================================\n"    \
-    message "\n"                                                                            \
-    "================================================================================\n"
 
 namespace cord {
 
@@ -177,6 +171,15 @@ public:
     template <class E>
     MemberHandle<T, M, P> oneOf(std::initializer_list<E> choices) {
         return check(cord::oneOf(choices));
+    }
+
+    // Only an empty {} lands here, see NoChoices
+    template <class Never = void>
+    MemberHandle<T, M, P> oneOf(NoChoices) {
+        static_assert(never<Never>, CORD_COMPILE_ERROR(
+            "oneOf({}) has no choices: no value could ever pass.\n"
+            "List the allowed values, e.g. oneOf({\"easy\", \"hard\"})."));
+        return *this;
     }
 
 private:
