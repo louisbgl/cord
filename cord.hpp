@@ -1,4 +1,4 @@
-// cord v2.1.0, a config reader: https://github.com/louisbgl/cord
+// cord v2.2.0, a config reader: https://github.com/louisbgl/cord
 // Generated from src/ by scripts/gen_single_header.py, do not edit by hand.
 
 #pragma once
@@ -8,8 +8,11 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <initializer_list>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -25,6 +28,30 @@
 #include <utility>
 #include <variant>
 #include <vector>
+
+// ---- compile_error.hpp ----
+
+// Tools to turn a misuse of cord into a compile error that says what's wrong, instead of a wall of
+// template errors. Nothing from cord in here, so any file can include it.
+
+// Makes a static_assert message stand out in the compiler's output. Takes a string literal.
+#define CORD_COMPILE_ERROR(message)                                                         \
+    "\n\n"                                                                                  \
+    "===================================== CORD =====================================\n"    \
+    message "\n"                                                                            \
+    "================================================================================\n"
+
+namespace cord {
+
+/**
+ * @brief Always false, for a static_assert that must fire only if its template is used.
+ *
+ * A plain `static_assert(false)` fires as soon as the template is read, on older compilers. Depending on
+ * a template parameter delays it until the template is instantiated.
+ */
+template <class...> inline constexpr bool never = false;
+
+} // namespace cord
 
 // ---- span.hpp ----
 
@@ -251,6 +278,41 @@ private:
 
 } // namespace cord
 
+// ---- traits.hpp ----
+
+// Traits and concepts that only describe types. Nothing from cord in here, so any file can include it.
+
+namespace cord {
+
+/** @brief An integer type holding numbers. `bool` and the character types do not count. */
+template <class T>
+concept Integer = std::integral<T>
+    && !std::same_as<T, bool>
+    && !std::same_as<T, char>
+    && !std::same_as<T, wchar_t>
+    && !std::same_as<T, char8_t>
+    && !std::same_as<T, char16_t>
+    && !std::same_as<T, char32_t>;
+
+/** @brief A type holding numbers: an Integer or a floating point type. */
+template <class T>
+concept Number = Integer<T> || std::floating_point<T>;
+
+/** @brief Whether T is a std::optional. The standard library has no trait for it. */
+template <class T> inline constexpr bool is_optional = false;
+template <class T> inline constexpr bool is_optional<std::optional<T>> = true;
+
+/** @brief Whether T is a std::vector. The standard library has no trait for it. */
+template <class T> inline constexpr bool is_vector = false;
+template <class T> inline constexpr bool is_vector<std::vector<T>> = true;
+
+/** @brief The type a member's checks receive: M itself, or the value inside for a std::optional. */
+template <class M> struct checked { using type = M; };
+template <class M> struct checked<std::optional<M>> { using type = M; };
+template <class M> using checked_t = typename checked<M>::type;
+
+} // namespace cord
+
 // ---- converter.hpp ----
 
 namespace cord {
@@ -282,16 +344,6 @@ template <class T>
 concept Convertible = requires(const Node& node, T& out, Context& ctx) {
     { Converter<T>::read(node, out, ctx) } -> std::same_as<bool>;
 };
-
-/** @brief An integer type holding numbers. `bool` and the character types do not count. */
-template <class T>
-concept Integer = std::integral<T>
-    && !std::same_as<T, bool>
-    && !std::same_as<T, char>
-    && !std::same_as<T, wchar_t>
-    && !std::same_as<T, char8_t>
-    && !std::same_as<T, char16_t>
-    && !std::same_as<T, char32_t>;
 
 template <>
 struct Converter<bool> {
@@ -541,6 +593,19 @@ public:
         }
         
         return _createToken(TokenType::Error, 1, "Unexpected character");
+    }
+
+    /**
+     * @brief Whether text follows the KEY rule of docs/grammar.md, so it would lex as one Key token.
+     *
+     * `true` and `false` match the rule's characters but lex as Bool, so they are not keys.
+     */
+    static bool isKey(std::string_view text) {
+        if (text.empty() || !_isValidFirstKeyChar(text.front())) return false;
+        for (const char c : text) {
+            if (!_isValidKeyChar(c)) return false;
+        }
+        return text != "true" && text != "false";
     }
 
 private:
@@ -1124,27 +1189,266 @@ private:
 
 } // namespace cord
 
-// ---- struct.hpp ----
+// ---- assert.hpp ----
 
-// Makes a static_assert message stand out in the compiler's output. Takes a string literal.
-#define CORD_COMPILE_ERROR(message)                                                         \
-    "\n\n"                                                                                  \
-    "===================================== CORD =====================================\n"    \
-    message "\n"                                                                            \
-    "================================================================================\n"
+// For mistakes in the code using cord, found when it runs: a describe() with a bad key, for example.
+// Like assert: in a debug build it prints what's wrong and where, then aborts. In a release build
+// (NDEBUG defined) the check isn't even compiled. Nothing from cord in here, so any file can include it.
+
+namespace cord {
+
+/** @brief Prints `file:line: [CORD] message` for the programmer, then aborts. Used by CORD_ASSERT. */
+[[noreturn]] inline void failAssert(const std::source_location& where, const std::string& message) {
+    std::cerr << where.file_name() << ":" << where.line() << ": [CORD] " << message << std::endl;
+    std::abort();
+}
+
+} // namespace cord
+
+// The message is only built when the condition fails, so it can be a string built on the fly.
+#ifdef NDEBUG
+#define CORD_ASSERT(condition, where, message) ((void)0)
+#else
+#define CORD_ASSERT(condition, where, message) ((condition) ? (void)0 : ::cord::failAssert((where), (message)))
+#endif
+
+// ---- checks.hpp ----
+
+namespace cord {
+
+// A number as people write it: the shortest text that reads back to the same value, so 0.5 and not
+// 0.500000. An exponent is fine here (1e+20), it's only for messages.
+template <class N>
+std::string numberText(N number) {
+    char buffer[64];
+    const auto [end, ec] = std::to_chars(buffer, buffer + sizeof(buffer), number);
+    return ec == std::errc() ? std::string(buffer, end) : "?";
+}
+
+// A value as people read it in a message: a string in quotes, a number as numberText() writes it.
+template <class X>
+std::string valueText(const X& value) {
+    if constexpr (std::convertible_to<const X&, std::string_view>)
+        return "\"" + std::string(std::string_view(value)) + "\"";
+    else
+        return numberText(value);
+}
+
+/**
+ * @brief A check that the value is at least bound: `.check(cord::min(1))`, or `.min(1)` on the member.
+ *
+ * On a number it bounds the value. On a std::string it bounds the length, counted in bytes like the
+ * columns of a diagnostic (so "é" is 2 long), and on a std::vector the number of elements.
+ * @return A callable for check(): an empty string if the value passes, else the error message.
+ */
+template <class B>
+auto min(B bound) {
+    return [bound]<class V>(const V& value) -> std::string {
+        constexpr bool sized = std::same_as<V, std::string> || is_vector<V>;
+        constexpr bool supported = sized || Number<V>;
+        constexpr bool bound_fits = sized ? Integer<B> : Number<B>;
+        static_assert(supported, CORD_COMPILE_ERROR(
+            "min() works on numbers, strings (their length) and vectors (their size),\n"
+            "not on this member's type."));
+        static_assert(!supported || bound_fits, CORD_COMPILE_ERROR(
+            "min()'s bound doesn't fit this member: a number needs a number, a string or a vector\n"
+            "needs a whole number for its length or size, e.g. min(3)."));
+        if constexpr (!supported || !bound_fits) return ""; // already reported above
+        else {
+            // Each kind of value fills in what the message needs, so the message is written once
+            bool below = false;
+            std::string got;
+            std::string verb = "be";
+            std::string unit;
+            if constexpr (std::same_as<V, std::string> || is_vector<V>) {
+                below = std::cmp_less(value.size(), bound); // size() is unsigned
+                got = numberText(value.size());
+                verb = "have";
+                unit = std::same_as<V, std::string> ? " character" : " element";
+                if (bound != 1) unit += "s";
+            } else if constexpr (Integer<B> && Integer<V>) {
+                below = std::cmp_less(value, bound); // -1 vs an unsigned 0 compares right, unlike <
+                got = numberText(value);
+            } else {
+                below = value < bound;
+                got = numberText(value);
+            }
+
+            if (!below) return "";
+            return "Must " + verb + " at least " + numberText(bound) + unit + ", got " + got;
+        }
+    };
+}
+
+/**
+ * @brief A check that the value is at most bound: `.check(cord::max(65535))`, or `.max(65535)` on the member.
+ *
+ * Same rules as min(): a number is bounded itself, a std::string by its length in bytes, a std::vector by
+ * its number of elements.
+ * @return A callable for check(): an empty string if the value passes, else the error message.
+ */
+template <class B>
+auto max(B bound) {
+    return [bound]<class V>(const V& value) -> std::string {
+        constexpr bool sized = std::same_as<V, std::string> || is_vector<V>;
+        constexpr bool supported = sized || Number<V>;
+        constexpr bool bound_fits = sized ? Integer<B> : Number<B>;
+        static_assert(supported, CORD_COMPILE_ERROR(
+            "max() works on numbers, strings (their length) and vectors (their size),\n"
+            "not on this member's type."));
+        static_assert(!supported || bound_fits, CORD_COMPILE_ERROR(
+            "max()'s bound doesn't fit this member: a number needs a number, a string or a vector\n"
+            "needs a whole number for its length or size, e.g. max(3)."));
+        if constexpr (!supported || !bound_fits) return ""; // already reported above
+        else {
+            // Each kind of value fills in what the message needs, so the message is written once
+            bool above = false;
+            std::string got;
+            std::string verb = "be";
+            std::string unit;
+            if constexpr (std::same_as<V, std::string> || is_vector<V>) {
+                above = std::cmp_greater(value.size(), bound); // size() is unsigned
+                got = numberText(value.size());
+                verb = "have";
+                unit = std::same_as<V, std::string> ? " character" : " element";
+                if (bound != 1) unit += "s";
+            } else if constexpr (Integer<B> && Integer<V>) {
+                above = std::cmp_greater(value, bound); // -1 vs an unsigned 0 compares right, unlike >
+                got = numberText(value);
+            } else {
+                above = value > bound;
+                got = numberText(value);
+            }
+
+            if (!above) return "";
+            return "Must " + verb + " at most " + numberText(bound) + unit + ", got " + got;
+        }
+    };
+}
+
+// What an empty {} becomes in a call to oneOf(): it can't deduce a list type, but it can build an empty
+// struct. A list with elements can't, so only {} picks the overloads taking this.
+struct NoChoices {};
+
+// Never compiles, to say what's wrong with oneOf({}) instead of "no matching function"
+template <class Never = void>
+auto oneOf(NoChoices) {
+    static_assert(never<Never>, CORD_COMPILE_ERROR(
+        "oneOf({}) has no choices: no value could ever pass.\n"
+        "List the allowed values, e.g. oneOf({\"easy\", \"hard\"})."));
+    return [](const auto&) -> std::string { return ""; };
+}
+
+/**
+ * @brief A check that the value is one of the choices: `.check(cord::oneOf({"easy", "hard"}))`, or
+ * `.oneOf({"easy", "hard"})` on the member.
+ *
+ * Works on strings, integers and floats. An empty list is a compile error.
+ * @return A callable for check(): an empty string if the value passes, else the error message.
+ */
+template <class E>
+auto oneOf(std::initializer_list<E> choices) {
+    // Copied into a vector: an initializer_list only points to a temporary array, which is gone
+    // once the describe() line ends, long before the check runs
+    return [choices = std::vector<E>(choices)]<class V>(const V& value) -> std::string {
+        constexpr bool text = std::same_as<V, std::string>;
+        constexpr bool supported = text || Number<V>;
+        constexpr bool choices_fit = text ? std::convertible_to<const E&, std::string_view> : Number<E>;
+        static_assert(supported, CORD_COMPILE_ERROR(
+            "oneOf() works on strings and numbers, not on this member's type."));
+        static_assert(!supported || choices_fit, CORD_COMPILE_ERROR(
+            "oneOf()'s choices don't fit this member: a string needs strings, a number needs numbers."));
+        if constexpr (!supported || !choices_fit) return ""; // already reported above
+        else {
+            for (const E& choice : choices) {
+                if constexpr (Integer<E> && Integer<V>) {
+                    if (std::cmp_equal(value, choice)) return ""; // -1 vs an unsigned value, like min()
+                } else {
+                    if (value == choice) return "";
+                }
+            }
+
+            std::string list;
+            for (const E& choice : choices) list += (list.empty() ? "" : ", ") + valueText(choice);
+            return "Must be one of " + list + ", got " + valueText(value);
+        }
+    };
+}
+
+/**
+ * @brief What cord::each() returns. A named type and not a lambda: that's how an Each inside another one
+ * is recognized, so that its failures each get the outer index too, see items().
+ */
+template <class F>
+struct Each {
+    F check;
+
+    /** @brief One message per failing element, each starting with its index path. */
+    template <class V>
+    std::vector<std::string> items(const std::vector<V>& values) const {
+        std::vector<std::string> failures;
+        for (std::size_t i = 0; i < values.size(); i++) {
+            const std::string index = "[" + std::to_string(i) + "]";
+            // A nested Each hands over its failures one by one, so each gets this index too. Joined
+            // into one string, only the first would.
+            if constexpr (requires { check.items(values[i]); }) {
+                for (const std::string& failure : check.items(values[i])) failures.push_back(index + failure);
+            } else {
+                const std::string failure = check(values[i]);
+                if (!failure.empty()) failures.push_back(index + " " + failure);
+            }
+        }
+        return failures;
+    }
+
+    /** @brief The check itself, as check() calls it: every failure, joined by "; ". */
+    template <class V>
+    std::string operator()(const V& values) const {
+        // Takes any V to say what's wrong, instead of "no match for call" on a value that isn't a vector
+        static_assert(is_vector<V>, CORD_COMPILE_ERROR(
+            "each() works on vectors: it runs a check on every element.\n"
+            "For a single value, use the check directly, e.g. .min(1) instead of .each(cord::min(1))."));
+        if constexpr (!is_vector<V>) return ""; // already reported above
+        else {
+            std::string joined = "";
+            for (const std::string& failure : items(values)) {
+                if (!joined.empty()) joined += "; ";
+                joined += failure;
+            }
+            return joined;
+        }
+    }
+};
+
+/**
+ * @brief A check applied to every element of a vector: `.check(cord::each(cord::min(1)))`, or
+ * `.each(cord::min(1))` on the member. Takes any check, built-in or your own.
+ *
+ * Every failing element is reported in one error, after its index: `[1] Must be at least 1, got 0; [3] ...`.
+ * Nests for vectors of vectors, `cord::each(cord::each(cord::min(0)))`, with the full index: `[2][1] ...`.
+ * @return A callable for check(): an empty string if every element passes, else the error message.
+ */
+template <class F>
+auto each(F check) {
+    return Each<F>{check};
+}
+
+} // namespace cord
+
+// ---- struct.hpp ----
 
 namespace cord {
 
 /**
  * @brief What happens when a member's key is absent from the config.
  *
- * In every case the member keeps its initializer, the config just has nothing to put there.
+ * Unless it is an error, the member keeps its initializer: the config just has nothing to put there.
  */
 enum class Presence {
     Plain,      ///< Warns.
     Optional,   ///< Silent: a std::optional member, absent means empty.
-    // Required,
-    // Defaulted,
+    Required,   ///< Error: the config is invalid.
+    Defaulted,  ///< Silent: the initializer is the expected value.
 };
 
 /**
@@ -1163,24 +1467,38 @@ struct MemberBase {
     Presence presence = Presence::Plain;
 };
 
-/** @brief Whether T is a std::optional. The standard library has no trait for it. */
-template <class T> inline constexpr bool is_optional = false;
-template <class T> inline constexpr bool is_optional<std::optional<T>> = true;
-
 /**
  * @brief A key bound to a member of type M.
  */
 template <class T, Convertible M>
 struct Member : MemberBase<T> {
     bool read(const Node& node, T& out, Context& ctx) const override {
-        return Converter<M>::read(node, out.*field, ctx);
+        bool ok = Converter<M>::read(node, out.*field, ctx);
+        if (!ok) return false;
+        for (const auto& fn : checks_fns) {
+            std::string msg = fn(_checked(out.*field));
+            if (!msg.empty()) {
+                ok = false;
+                ctx.error(node, msg);
+            }
+        }
+        return ok;
     }
-
+    
     bool write(const T& in, Object& out, Context& ctx) const override {
         const M& value = in.*field;
         if constexpr (is_optional<M>) {
             if (!value.has_value()) return true; // absent optional: no key at all
         }
+        bool ok = true;
+        for (const auto& fn : checks_fns) {
+            std::string msg = fn(_checked(value));
+            if (!msg.empty()) {
+                ctx.error(msg);
+                ok = false;
+            }
+        }
+        if (!ok) return false;
         Node node;
         if (!Converter<M>::write(value, node, ctx)) return false;
         out.push_back(Entry{.key = this->key, .value = std::move(node)});
@@ -1188,6 +1506,130 @@ struct Member : MemberBase<T> {
     }
 
     M T::* field = nullptr;
+    std::vector<std::function<std::string(const checked_t<M>&)>> checks_fns = {};
+
+private:
+    // What the checks look at: the value itself, or the one inside a std::optional, which must not be empty.
+    static const checked_t<M>& _checked(const M& value) {
+        if constexpr (is_optional<M>)
+            return *value;
+        else
+            return value;
+    }
+};
+
+/**
+ * @brief What Struct::add returns, to chain modifiers on: `s.add("port", &Config::port).required()`.
+ *
+ * P is the member's presence so far. Each modifier that changes it returns a handle of another type,
+ * so two that contradict each other don't compile.
+ */
+// Points to the Member owned by the Struct, so it must not outlive it. The member has its presence too,
+// because Struct::read only sees a MemberBase: P is for the compiler, the stored one for reading.
+template <class T, Convertible M, Presence P>
+class MemberHandle {
+public:
+    // This is a cord internal constructor
+    explicit MemberHandle(Member<T, M>* member) : _member(member) {}
+
+    /**
+     * @brief Makes an absent key an error, instead of a warning.
+     *
+     * Only checked when the struct holding this member is read: if its own key is absent, nothing
+     * inside it is required. Mark that key required too to enforce both.
+     */
+    MemberHandle<T, M, Presence::Required> required() {
+        static_assert(P != Presence::Optional, CORD_COMPILE_ERROR(
+            "A std::optional member can't be required(): its type already says the key may be absent.\n"
+            "Remove .required(), or make the member a plain type instead of a std::optional."));
+        static_assert(P != Presence::Defaulted, CORD_COMPILE_ERROR(
+            "A member can't be both required() and defaulted(): one says the key must be there,\n"
+            "the other that it may be absent. Keep only one of them."));
+        _member->presence = Presence::Required;
+        return MemberHandle<T, M, Presence::Required>(_member);
+    }
+
+    /**
+     * @brief Makes an absent key silent: the member keeps its initializer, with no warning.
+     *
+     * For a member whose initializer is a good value, so that leaving its key out is expected.
+     */
+    MemberHandle<T, M, Presence::Defaulted> defaulted() {
+        static_assert(P != Presence::Optional, CORD_COMPILE_ERROR(
+            "A std::optional member can't be defaulted(): it is already silent when its key is absent.\n"
+            "Remove .defaulted(), the std::optional is enough."));
+        static_assert(P != Presence::Required, CORD_COMPILE_ERROR(
+            "A member can't be both required() and defaulted(): one says the key must be there,\n"
+            "the other that it may be absent. Keep only one of them."));
+        _member->presence = Presence::Defaulted;
+        return MemberHandle<T, M, Presence::Defaulted>(_member);
+    }
+
+    /**
+     * @brief Adds a check of your own: it returns an empty string if the value is fine, else the error message.
+     *
+     * Runs after the value was read successfully, and before it is written. Each failed check is an
+     * error at the value. On a std::optional, it receives the value inside, and only runs when there is one.
+     * Never runs on an absent key: the initializer is kept as it is.
+     *
+     * `s.add("port", &Config::port).check([](const int& port) { return port > 0 ? "" : "Must be positive"; })`
+     */
+    MemberHandle<T, M, P> check(std::function<std::string(const checked_t<M>&)> check) {
+        _member->checks_fns.push_back(std::move(check));
+        return *this;
+    }
+
+    /**
+     * @brief Checks the value is at least bound: a number itself, a string's length, a vector's size.
+     *
+     * Same as check(cord::min(bound)), see cord::min for the details.
+     */
+    template <class B>
+    MemberHandle<T, M, P> min(B bound) {
+        return check(cord::min(bound));
+    }
+
+    /**
+     * @brief Checks the value is at most bound: a number itself, a string's length, a vector's size.
+     *
+     * Same as check(cord::max(bound)), see cord::max for the details.
+     */
+    template <class B>
+    MemberHandle<T, M, P> max(B bound) {
+        return check(cord::max(bound));
+    }
+
+    /**
+     * @brief Checks the value is one of the choices: `.oneOf({"easy", "normal", "hard"})`.
+     *
+     * Same as check(cord::oneOf(choices)), see cord::oneOf for the details.
+     */
+    template <class E>
+    MemberHandle<T, M, P> oneOf(std::initializer_list<E> choices) {
+        return check(cord::oneOf(choices));
+    }
+
+    // Only an empty {} lands here, see NoChoices
+    template <class Never = void>
+    MemberHandle<T, M, P> oneOf(NoChoices) {
+        static_assert(never<Never>, CORD_COMPILE_ERROR(
+            "oneOf({}) has no choices: no value could ever pass.\n"
+            "List the allowed values, e.g. oneOf({\"easy\", \"hard\"})."));
+        return *this;
+    }
+
+    /**
+     * @brief Runs a check on every element of a vector: `.each(cord::min(1))`.
+     *
+     * Same as check(cord::each(elem_check)), see cord::each for the details.
+     */
+    template <class F>
+    MemberHandle<T, M, P> each(F elem_check) {
+        return check(cord::each(elem_check));
+    }
+
+private:
+    Member<T, M>* _member;
 };
 
 /**
@@ -1200,11 +1642,24 @@ class Struct {
 public:
     /**
      * @brief Binds a key to a member. An unsupported member type is a compile error.
+     *
+     * The key must follow the KEY rule of docs/grammar.md, and not be added twice. Otherwise it could
+     * never be read, and writing would make a file that can't be parsed back. In a debug build, a bad
+     * key stops the program with the line of this add(), like a failed assert.
+     * @return A MemberHandle, to chain modifiers on: `s.add("port", &Config::port).required()`.
      */
+    // decltype(auto), not MemberHandle<...>: naming it would reject a bad M before the static_assert below,
+    // and hide its message behind "no matching function".
     template <class M>
-    void add(std::string_view key, M T::* field) {
-        // TODO(v2.1): check the key follows the grammar's KEY rule (docs/grammar.md), not `true`/`false`,
-        // and isn't added twice. A bad key reads as unknown and writes a file that can't be parsed back.
+    decltype(auto) add(std::string_view key, M T::* field,
+                       std::source_location where = std::source_location::current()) {
+        CORD_ASSERT(!key.empty(), where, "A key can't be empty");
+        CORD_ASSERT(key != "true" && key != "false", where,
+            "\"" + std::string(key) + "\" can't be a key: true and false are values");
+        CORD_ASSERT(Lexer::isKey(key), where,
+            "\"" + std::string(key) + "\" isn't a valid key: a key starts with a letter or '_', then only has"
+            " letters, digits, '_' and '-'. See https://github.com/louisbgl/cord/blob/main/docs/grammar.md#1-lexical-grammar");
+        CORD_ASSERT(!_hasMember(key), where, "\"" + std::string(key) + "\" is added twice in this struct");
 
         // A plain bool, or compilers follow the message with a long explanation of the concept.
         constexpr bool convertible = Convertible<M>;
@@ -1215,24 +1670,21 @@ public:
 
         // Keeps a bad type from adding more errors after the one above.
         if constexpr (convertible) {
-            auto member = std::make_unique<Member<T, M>>();
+            std::unique_ptr<Member<T, M>> member = std::make_unique<Member<T, M>>();
+            auto m_ref = member.get();
             member->key = key;
             member->field = field;
             if constexpr (is_optional<M>)
                 member->presence = Presence::Optional;
             _members.push_back(std::move(member));
+
+            if constexpr (is_optional<M>)  return MemberHandle<T, M, Presence::Optional>(m_ref);
+            if constexpr (!is_optional<M>) return MemberHandle<T, M, Presence::Plain   >(m_ref);
         }
     }
 
-    /**
-     * @brief Fills out from an object's entries, reporting problems to the context.
-     *
-     * An absent key keeps the member's initializer, and warns unless the member is a std::optional.
-     * An unknown key warns and is skipped.
-     * For a duplicate key the last one wins, and each repeat warns.
-     *
-     * @return false if a value could not be converted. The others are still read and reported.
-     */
+    // This is a cord internal method
+    // Returns false if any member failed, the others are still read and reported. parse<T> then gives no value.
     bool read(const Object& object, T& out, Context& ctx) const {
         _warnAboutEntries(object, ctx);
 
@@ -1240,19 +1692,24 @@ public:
         for (const auto& member : _members) {
             const Entry* last = _findLast(object, member->key);
 
-            if (last == nullptr) {
-                ctx.pushKey(member->key);
-                if (member->presence != Presence::Optional)
-                    ctx.warning("Absent key, keeping its default");
-            } else {
+            if (last != nullptr) {
                 ctx.pushKey(member->key, *last);
                 if (!member->read(last->value, out, ctx)) ok = false;
+            } else {
+                ctx.pushKey(member->key);
+                switch (member->presence) {
+                    case Presence::Optional: break;
+                    case Presence::Defaulted: break;
+                    case Presence::Plain:    { ctx.warning("Absent key, keeping its default"); break; }
+                    case Presence::Required: { ctx.error("Required key is absent"); ok = false; break; }
+                }
             }
             ctx.popPath();
         }
         return ok;
     }
 
+    // This is a cord internal method
     bool write(const T& in, Object& out, Context& ctx) const {
         bool ok = true;
         for (const auto& member : _members) {
