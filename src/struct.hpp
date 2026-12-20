@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -171,6 +172,11 @@ public:
     template <class B>
     MemberHandle<T, M, P> max(B bound) {
         return check(cord::max(bound));
+    }
+
+    template <class E>
+    MemberHandle<T, M, P> oneOf(std::initializer_list<E> choices) {
+        return check(cord::oneOf(choices));
     }
 
 private:

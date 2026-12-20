@@ -73,6 +73,22 @@ void describe(cord::Struct<Database>& s) {
     s.add("port", &Database::port).check([](const int& port) { return port > 0 ? "" : "Must be positive"; });
 }
 
+struct Limits {
+    int port = 80;
+    std::string name = "x";
+    std::vector<int> tags;
+    std::string mode = "easy";
+    double ratio = 0.5;
+};
+
+void describe(cord::Struct<Limits>& s) {
+    s.add("port", &Limits::port).min(1).max(65535).defaulted();
+    s.add("name", &Limits::name).min(1).max(8).defaulted();
+    s.add("tags", &Limits::tags).max(2).defaulted();
+    s.add("mode", &Limits::mode).oneOf({"easy", "normal", "hard"}).defaulted();
+    s.add("ratio", &Limits::ratio).oneOf({0.25, 0.5}).defaulted();
+}
+
 /** One member of type T under the key `value`, so converter cases show no absent-key noise. */
 template <class T>
 struct Single {
@@ -260,6 +276,10 @@ int main() {
     section("Struct: required keys");
     bindSource<Database>("port = 1");
     value<std::vector<Database>>("[{ host = \"a\", port = 1 }, { port = 2 }]");
+
+    section("Struct: built-in checks");
+    bindSource<Limits>("port = 0\nname = \"\"\ntags = [1, 2, 3]");
+    bindSource<Limits>("port = 70000\nname = \"far too long\"\nmode = \"expert\"\nratio = 0.3");
 
     section("Struct: checks (the message is the user's)");
     bindSource<Database>("host = \"a\"\nport = -1");

@@ -2,8 +2,11 @@
 
 #include <charconv>
 #include <concepts>
+#include <initializer_list>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include "traits.hpp"
 
@@ -16,6 +19,15 @@ std::string numberText(N number) {
     char buffer[64];
     const auto [end, ec] = std::to_chars(buffer, buffer + sizeof(buffer), number);
     return ec == std::errc() ? std::string(buffer, end) : "?";
+}
+
+// A value as people read it in a message: a string in quotes, a number as numberText() writes it.
+template <class X>
+std::string valueText(const X& value) {
+    if constexpr (std::convertible_to<const X&, std::string_view>)
+        return "\"" + std::string(std::string_view(value)) + "\"";
+    else
+        return numberText(value);
 }
 
 /**
@@ -83,6 +95,32 @@ auto max(B bound) {
 
         if (!above) return "";
         return "Must " + verb + " at most " + numberText(bound) + unit + ", got " + got;
+    };
+}
+
+/**
+ * @brief A check that the value is one of the choices: `.check(cord::oneOf({"easy", "hard"}))`, or
+ * `.oneOf({"easy", "hard"})` on the member.
+ *
+ * Works on strings, integers and floats. An empty list doesn't compile: its type can't be deduced.
+ * @return A callable for check(): an empty string if the value passes, else the error message.
+ */
+template <class E>
+auto oneOf(std::initializer_list<E> choices) {
+    // Copied into a vector: an initializer_list only points to a temporary array, which is gone
+    // once the describe() line ends, long before the check runs
+    return [choices = std::vector<E>(choices)]<class V>(const V& value) -> std::string {
+        for (const E& choice : choices) {
+            if constexpr (Integer<E> && Integer<V>) {
+                if (std::cmp_equal(value, choice)) return ""; // -1 vs an unsigned value, like min()
+            } else {
+                if (value == choice) return "";
+            }
+        }
+
+        std::string list;
+        for (const E& choice : choices) list += (list.empty() ? "" : ", ") + valueText(choice);
+        return "Must be one of " + list + ", got " + valueText(value);
     };
 }
 

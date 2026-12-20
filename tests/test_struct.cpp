@@ -234,6 +234,24 @@ void describe(Struct<Capped>& s) {
     s.add("both", &Capped::both).min(1).max(10).defaulted();
 }
 
+struct Chosen {
+    std::string mode = "easy";
+    int size = 8;
+    unsigned id = 0;
+    double ratio = 0.5;
+    std::optional<std::string> theme;
+    int custom = 1;
+};
+
+void describe(Struct<Chosen>& s) {
+    s.add("mode", &Chosen::mode).oneOf({"easy", "normal", "hard"}).defaulted();
+    s.add("size", &Chosen::size).oneOf({8, 16, 32}).defaulted();
+    s.add("id", &Chosen::id).oneOf({-1, 0}).defaulted();
+    s.add("ratio", &Chosen::ratio).oneOf({0.25, 0.5}).defaulted();
+    s.add("theme", &Chosen::theme).oneOf({"dark", "light"});
+    s.add("custom", &Chosen::custom).check(cord::oneOf({1, 2})).defaulted();
+}
+
 struct Counted {
     int a = 0;
 };
@@ -774,6 +792,37 @@ TEST_CASE("min() and max() together", "[struct][check][min][max]") {
     SECTION("the other side") {
         BIND(Capped, "both = 11", false, "error 1:8 both");
         CHECK(bound.ctx.diagnostics()[0].message == "Must be at most 10, got 11");
+    }
+}
+
+TEST_CASE("oneOf()", "[struct][check][oneOf]") {
+    SECTION("each choice passes") {
+        BIND(Chosen, "mode = \"hard\"\nsize = 32\nratio = 0.25\ntheme = \"light\"\ncustom = 2", true);
+    }
+    SECTION("a string that isn't a choice is an error, listing the choices in quotes") {
+        BIND(Chosen, "mode = \"expert\"", false, "error 1:8 mode");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must be one of \"easy\", \"normal\", \"hard\", got \"expert\"");
+    }
+    SECTION("strings compare exactly, case included") {
+        BIND(Chosen, "mode = \"Easy\"", false, "error 1:8 mode");
+    }
+    SECTION("a number that isn't a choice is an error, numbers without quotes") {
+        BIND(Chosen, "size = 10", false, "error 1:8 size");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must be one of 8, 16, 32, got 10");
+    }
+    SECTION("a float choice is matched by the same number written in the config") {
+        BIND(Chosen, "ratio = 0.5", true);
+    }
+    SECTION("a negative choice never matches an unsigned value by wrapping around") {
+        BIND(Chosen, "id = 4294967295", false, "error 1:6 id");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must be one of -1, 0, got 4294967295");
+    }
+    SECTION("an optional is checked on its value") {
+        BIND(Chosen, "theme = \"blue\"", false, "error 1:9 theme");
+    }
+    SECTION("cord::oneOf() is the same check, for check()") {
+        BIND(Chosen, "custom = 3", false, "error 1:10 custom");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must be one of 1, 2, got 3");
     }
 }
 
