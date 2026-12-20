@@ -18,6 +18,10 @@ concept Integer = std::integral<T>
     && !std::same_as<T, char16_t>
     && !std::same_as<T, char32_t>;
 
+/** @brief A type holding numbers: an Integer or a floating point type. */
+template <class T>
+concept Number = Integer<T> || std::floating_point<T>;
+
 /** @brief Whether T is a std::optional. The standard library has no trait for it. */
 template <class T> inline constexpr bool is_optional = false;
 template <class T> inline constexpr bool is_optional<std::optional<T>> = true;

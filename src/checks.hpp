@@ -42,27 +42,39 @@ std::string valueText(const X& value) {
 template <class B>
 auto min(B bound) {
     return [bound]<class V>(const V& value) -> std::string {
-        // Each kind of value fills in what the message needs, so the message is written once
-        bool below = false;
-        std::string got;
-        std::string verb = "be";
-        std::string unit;
-        if constexpr (std::same_as<V, std::string> || is_vector<V>) {
-            below = std::cmp_less(value.size(), bound); // size() is unsigned
-            got = numberText(value.size());
-            verb = "have";
-            unit = std::same_as<V, std::string> ? " character" : " element";
-            if (bound != 1) unit += "s";
-        } else if constexpr (Integer<B> && Integer<V>) {
-            below = std::cmp_less(value, bound); // -1 vs an unsigned 0 compares right, unlike <
-            got = numberText(value);
-        } else {
-            below = value < bound;
-            got = numberText(value);
-        }
+        constexpr bool sized = std::same_as<V, std::string> || is_vector<V>;
+        constexpr bool supported = sized || Number<V>;
+        constexpr bool bound_fits = sized ? Integer<B> : Number<B>;
+        static_assert(supported, CORD_COMPILE_ERROR(
+            "min() works on numbers, strings (their length) and vectors (their size),\n"
+            "not on this member's type."));
+        static_assert(!supported || bound_fits, CORD_COMPILE_ERROR(
+            "min()'s bound doesn't fit this member: a number needs a number, a string or a vector\n"
+            "needs a whole number for its length or size, e.g. min(3)."));
+        if constexpr (!supported || !bound_fits) return ""; // already reported above
+        else {
+            // Each kind of value fills in what the message needs, so the message is written once
+            bool below = false;
+            std::string got;
+            std::string verb = "be";
+            std::string unit;
+            if constexpr (std::same_as<V, std::string> || is_vector<V>) {
+                below = std::cmp_less(value.size(), bound); // size() is unsigned
+                got = numberText(value.size());
+                verb = "have";
+                unit = std::same_as<V, std::string> ? " character" : " element";
+                if (bound != 1) unit += "s";
+            } else if constexpr (Integer<B> && Integer<V>) {
+                below = std::cmp_less(value, bound); // -1 vs an unsigned 0 compares right, unlike <
+                got = numberText(value);
+            } else {
+                below = value < bound;
+                got = numberText(value);
+            }
 
-        if (!below) return "";
-        return "Must " + verb + " at least " + numberText(bound) + unit + ", got " + got;
+            if (!below) return "";
+            return "Must " + verb + " at least " + numberText(bound) + unit + ", got " + got;
+        }
     };
 }
 
@@ -76,27 +88,39 @@ auto min(B bound) {
 template <class B>
 auto max(B bound) {
     return [bound]<class V>(const V& value) -> std::string {
-        // Each kind of value fills in what the message needs, so the message is written once
-        bool above = false;
-        std::string got;
-        std::string verb = "be";
-        std::string unit;
-        if constexpr (std::same_as<V, std::string> || is_vector<V>) {
-            above = std::cmp_greater(value.size(), bound); // size() is unsigned
-            got = numberText(value.size());
-            verb = "have";
-            unit = std::same_as<V, std::string> ? " character" : " element";
-            if (bound != 1) unit += "s";
-        } else if constexpr (Integer<B> && Integer<V>) {
-            above = std::cmp_greater(value, bound); // -1 vs an unsigned 0 compares right, unlike >
-            got = numberText(value);
-        } else {
-            above = value > bound;
-            got = numberText(value);
-        }
+        constexpr bool sized = std::same_as<V, std::string> || is_vector<V>;
+        constexpr bool supported = sized || Number<V>;
+        constexpr bool bound_fits = sized ? Integer<B> : Number<B>;
+        static_assert(supported, CORD_COMPILE_ERROR(
+            "max() works on numbers, strings (their length) and vectors (their size),\n"
+            "not on this member's type."));
+        static_assert(!supported || bound_fits, CORD_COMPILE_ERROR(
+            "max()'s bound doesn't fit this member: a number needs a number, a string or a vector\n"
+            "needs a whole number for its length or size, e.g. max(3)."));
+        if constexpr (!supported || !bound_fits) return ""; // already reported above
+        else {
+            // Each kind of value fills in what the message needs, so the message is written once
+            bool above = false;
+            std::string got;
+            std::string verb = "be";
+            std::string unit;
+            if constexpr (std::same_as<V, std::string> || is_vector<V>) {
+                above = std::cmp_greater(value.size(), bound); // size() is unsigned
+                got = numberText(value.size());
+                verb = "have";
+                unit = std::same_as<V, std::string> ? " character" : " element";
+                if (bound != 1) unit += "s";
+            } else if constexpr (Integer<B> && Integer<V>) {
+                above = std::cmp_greater(value, bound); // -1 vs an unsigned 0 compares right, unlike >
+                got = numberText(value);
+            } else {
+                above = value > bound;
+                got = numberText(value);
+            }
 
-        if (!above) return "";
-        return "Must " + verb + " at most " + numberText(bound) + unit + ", got " + got;
+            if (!above) return "";
+            return "Must " + verb + " at most " + numberText(bound) + unit + ", got " + got;
+        }
     };
 }
 
@@ -125,17 +149,27 @@ auto oneOf(std::initializer_list<E> choices) {
     // Copied into a vector: an initializer_list only points to a temporary array, which is gone
     // once the describe() line ends, long before the check runs
     return [choices = std::vector<E>(choices)]<class V>(const V& value) -> std::string {
-        for (const E& choice : choices) {
-            if constexpr (Integer<E> && Integer<V>) {
-                if (std::cmp_equal(value, choice)) return ""; // -1 vs an unsigned value, like min()
-            } else {
-                if (value == choice) return "";
+        constexpr bool text = std::same_as<V, std::string>;
+        constexpr bool supported = text || Number<V>;
+        constexpr bool choices_fit = text ? std::convertible_to<const E&, std::string_view> : Number<E>;
+        static_assert(supported, CORD_COMPILE_ERROR(
+            "oneOf() works on strings and numbers, not on this member's type."));
+        static_assert(!supported || choices_fit, CORD_COMPILE_ERROR(
+            "oneOf()'s choices don't fit this member: a string needs strings, a number needs numbers."));
+        if constexpr (!supported || !choices_fit) return ""; // already reported above
+        else {
+            for (const E& choice : choices) {
+                if constexpr (Integer<E> && Integer<V>) {
+                    if (std::cmp_equal(value, choice)) return ""; // -1 vs an unsigned value, like min()
+                } else {
+                    if (value == choice) return "";
+                }
             }
-        }
 
-        std::string list;
-        for (const E& choice : choices) list += (list.empty() ? "" : ", ") + valueText(choice);
-        return "Must be one of " + list + ", got " + valueText(value);
+            std::string list;
+            for (const E& choice : choices) list += (list.empty() ? "" : ", ") + valueText(choice);
+            return "Must be one of " + list + ", got " + valueText(value);
+        }
     };
 }
 
@@ -167,13 +201,20 @@ struct Each {
 
     /** @brief The check itself, as check() calls it: every failure, joined by "; ". */
     template <class V>
-    std::string operator()(const std::vector<V>& values) const {
-        std::string joined = "";
-        for (const std::string& failure : items(values)) {
-            if (!joined.empty()) joined += "; ";
-            joined += failure;
+    std::string operator()(const V& values) const {
+        // Takes any V to say what's wrong, instead of "no match for call" on a value that isn't a vector
+        static_assert(is_vector<V>, CORD_COMPILE_ERROR(
+            "each() works on vectors: it runs a check on every element.\n"
+            "For a single value, use the check directly, e.g. .min(1) instead of .each(cord::min(1))."));
+        if constexpr (!is_vector<V>) return ""; // already reported above
+        else {
+            std::string joined = "";
+            for (const std::string& failure : items(values)) {
+                if (!joined.empty()) joined += "; ";
+                joined += failure;
+            }
+            return joined;
         }
-        return joined;
     }
 };
 
