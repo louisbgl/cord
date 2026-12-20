@@ -206,6 +206,34 @@ void describe(Struct<Bounded>& s) {
     s.add("initial", &Bounded::initial).min(1).defaulted();
 }
 
+struct Capped {
+    int port = 80;
+    unsigned workers = 0;
+    double ratio = 0.5;
+    std::optional<int> timeout;
+    std::uint8_t level = 1;
+    int custom = 1;
+    std::string name = "x";
+    std::vector<int> tags;
+    std::optional<std::vector<std::string>> aliases;
+    std::string initial = "x";
+    int both = 5;
+};
+
+void describe(Struct<Capped>& s) {
+    s.add("port", &Capped::port).max(65535).defaulted();
+    s.add("workers", &Capped::workers).max(-1).defaulted();
+    s.add("ratio", &Capped::ratio).max(0.75).defaulted();
+    s.add("timeout", &Capped::timeout).max(30);
+    s.add("level", &Capped::level).max(9).defaulted();
+    s.add("custom", &Capped::custom).check(cord::max(5)).defaulted();
+    s.add("name", &Capped::name).max(4).defaulted();
+    s.add("tags", &Capped::tags).max(2).defaulted();
+    s.add("aliases", &Capped::aliases).max(0);
+    s.add("initial", &Capped::initial).max(1).defaulted();
+    s.add("both", &Capped::both).min(1).max(10).defaulted();
+}
+
 struct Counted {
     int a = 0;
 };
@@ -677,6 +705,75 @@ TEST_CASE("min() messages read as English", "[struct][check][min]") {
     SECTION("a count of one is singular") {
         BIND(Bounded, "initial = \"\"", false, "error 1:11 initial");
         CHECK(bound.ctx.diagnostics()[0].message == "Must have at least 1 character, got 0");
+    }
+}
+
+TEST_CASE("max() on numbers", "[struct][check][max]") {
+    SECTION("the bound itself passes") {
+        BIND(Capped, "port = 65535\nratio = 0.75\ntimeout = 30\nlevel = 9\ncustom = 5", true);
+    }
+    SECTION("above the bound is an error, with both values in the message") {
+        BIND(Capped, "port = 70000", false, "error 1:8 port");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must be at most 65535, got 70000");
+    }
+    SECTION("a float bound prints as written") {
+        BIND(Capped, "ratio = 0.8", false, "error 1:9 ratio");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must be at most 0.75, got 0.8");
+    }
+    SECTION("a negative bound on an unsigned member compares as numbers, not as bits") {
+        BIND(Capped, "workers = 0", false, "error 1:11 workers");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must be at most -1, got 0");
+    }
+    SECTION("a small integer type prints as a number, not as a character") {
+        BIND(Capped, "level = 10", false, "error 1:9 level");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must be at most 9, got 10");
+    }
+    SECTION("an optional is checked on its value") {
+        BIND(Capped, "timeout = 31", false, "error 1:11 timeout");
+    }
+    SECTION("cord::max() is the same check, for check()") {
+        BIND(Capped, "custom = 6", false, "error 1:10 custom");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must be at most 5, got 6");
+    }
+}
+
+TEST_CASE("max() on strings and vectors", "[struct][check][max]") {
+    SECTION("the bound itself passes") {
+        BIND(Capped, "name = \"abcd\"\ntags = [1, 2]\naliases = []", true);
+    }
+    SECTION("a string too long is an error, with both lengths in the message") {
+        BIND(Capped, "name = \"abcde\"", false, "error 1:8 name");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must have at most 4 characters, got 5");
+    }
+    SECTION("the length is counted in bytes") {
+        BIND(Capped, "name = \"\u00e9\u00e9\u00e9\"", false, "error 1:8 name"); // 3 characters, 6 bytes
+        CHECK(bound.ctx.diagnostics()[0].message == "Must have at most 4 characters, got 6");
+    }
+    SECTION("a vector with too many elements is an error") {
+        BIND(Capped, "tags = [1, 2, 3]", false, "error 1:8 tags");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must have at most 2 elements, got 3");
+    }
+    SECTION("an optional vector is checked on its value") {
+        BIND(Capped, "aliases = [\"a\"]", false, "error 1:11 aliases");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must have at most 0 elements, got 1");
+    }
+    SECTION("a count of one is singular") {
+        BIND(Capped, "initial = \"ab\"", false, "error 1:11 initial");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must have at most 1 character, got 2");
+    }
+}
+
+TEST_CASE("min() and max() together", "[struct][check][min][max]") {
+    SECTION("inside the range passes") {
+        BIND(Capped, "both = 10", true);
+    }
+    SECTION("each side reports its own bound") {
+        BIND(Capped, "both = 0", false, "error 1:8 both");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must be at least 1, got 0");
+    }
+    SECTION("the other side") {
+        BIND(Capped, "both = 11", false, "error 1:8 both");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must be at most 10, got 11");
     }
 }
 

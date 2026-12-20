@@ -2,7 +2,6 @@
 
 #include <functional>
 #include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -167,6 +166,11 @@ public:
     template <class B>
     MemberHandle<T, M, P> min(B bound) {
         return check(cord::min(bound));
+    }
+
+    template <class B>
+    MemberHandle<T, M, P> max(B bound) {
+        return check(cord::max(bound));
     }
 
 private:

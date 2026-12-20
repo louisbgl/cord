@@ -52,4 +52,38 @@ auto min(B bound) {
     };
 }
 
+/**
+ * @brief A check that the value is at most bound: `.check(cord::max(65535))`, or `.max(65535)` on the member.
+ *
+ * Same rules as min(): a number is bounded itself, a std::string by its length in bytes, a std::vector by
+ * its number of elements.
+ * @return A callable for check(): an empty string if the value passes, else the error message.
+ */
+template <class B>
+auto max(B bound) {
+    return [bound]<class V>(const V& value) -> std::string {
+        // Each kind of value fills in what the message needs, so the message is written once
+        bool above = false;
+        std::string got;
+        std::string verb = "be";
+        std::string unit;
+        if constexpr (std::same_as<V, std::string> || is_vector<V>) {
+            above = std::cmp_greater(value.size(), bound); // size() is unsigned
+            got = numberText(value.size());
+            verb = "have";
+            unit = std::same_as<V, std::string> ? " character" : " element";
+            if (bound != 1) unit += "s";
+        } else if constexpr (Integer<B> && Integer<V>) {
+            above = std::cmp_greater(value, bound); // -1 vs an unsigned 0 compares right, unlike >
+            got = numberText(value);
+        } else {
+            above = value > bound;
+            got = numberText(value);
+        }
+
+        if (!above) return "";
+        return "Must " + verb + " at most " + numberText(bound) + unit + ", got " + got;
+    };
+}
+
 } // namespace cord
