@@ -1,0 +1,14 @@
+# name and database are missing, and they are required: errors
+
+# Above max(64): error
+max_players = 100
+
+# Not one of the choices: error
+mode = "expert"
+
+# "al" is shorter than each(min(3)) allows: error, with its index
+admins = ["bob", "al", "eve"]
+
+# replica could have been left out, but now that it's here it needs a host: error
+# and 0 is below the port's min(1): error
+replica = { port = 0 }

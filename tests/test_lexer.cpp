@@ -530,6 +530,24 @@ TEST_CASE("Odd bytes", "[lexer][bytes]") {
     }
 }
 
+TEST_CASE("Lexer::isKey follows the KEY rule", "[lexer][key]") {
+    SECTION("keys") {
+        auto key = GENERATE(as<std::string_view>{}, "a", "_", "port", "max-players", "max_players", "_x2", "A9-_");
+        INFO(show(key));
+        CHECK(cord::Lexer::isKey(key));
+    }
+    SECTION("not keys") {
+        auto text = GENERATE(as<std::string_view>{},
+            "", "true", "false", "2fast", "-x", "max players", "db.host", "a=b", "\"a\"", "é", "a\n");
+        INFO(show(text));
+        CHECK_FALSE(cord::Lexer::isKey(text));
+    }
+    SECTION("reserved words only when whole") {
+        CHECK(cord::Lexer::isKey("truely"));
+        CHECK(cord::Lexer::isKey("False"));
+    }
+}
+
 TEST_CASE("LF and CRLF lex the same", "[lexer][integration]") {
     const std::string lf =
         "# comments run to end of line\n"

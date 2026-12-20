@@ -77,6 +77,19 @@ public:
         return _createToken(TokenType::Error, 1, "Unexpected character");
     }
 
+    /**
+     * @brief Whether text follows the KEY rule of docs/grammar.md, so it would lex as one Key token.
+     *
+     * `true` and `false` match the rule's characters but lex as Bool, so they are not keys.
+     */
+    static bool isKey(std::string_view text) {
+        if (text.empty() || !_isValidFirstKeyChar(text.front())) return false;
+        for (const char c : text) {
+            if (!_isValidKeyChar(c)) return false;
+        }
+        return text != "true" && text != "false";
+    }
+
 private:
     std::string_view _source;
     std::size_t _lexed = 0;

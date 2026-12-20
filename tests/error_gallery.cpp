@@ -63,6 +63,34 @@ void describe(cord::Struct<World>& s) {
     s.add("seed", &World::seed);
 }
 
+struct Database {
+    std::string host;
+    int port = 5432;
+};
+
+void describe(cord::Struct<Database>& s) {
+    s.add("host", &Database::host).required();
+    s.add("port", &Database::port).check([](const int& port) { return port > 0 ? "" : "Must be positive"; });
+}
+
+struct Limits {
+    int port = 80;
+    std::string name = "x";
+    std::vector<int> tags;
+    std::string mode = "easy";
+    double ratio = 0.5;
+    std::vector<std::vector<int>> grid;
+};
+
+void describe(cord::Struct<Limits>& s) {
+    s.add("port", &Limits::port).min(1).max(65535).defaulted();
+    s.add("name", &Limits::name).min(1).max(8).defaulted();
+    s.add("tags", &Limits::tags).max(2).defaulted();
+    s.add("mode", &Limits::mode).oneOf({"easy", "normal", "hard"}).defaulted();
+    s.add("ratio", &Limits::ratio).oneOf({0.25, 0.5}).defaulted();
+    s.add("grid", &Limits::grid).each(cord::each(cord::min(0))).defaulted();
+}
+
 /** One member of type T under the key `value`, so converter cases show no absent-key noise. */
 template <class T>
 struct Single {
@@ -123,15 +151,15 @@ void printSource(std::string_view source) {
 }
 
 template <class T>
-void bind(std::string_view source) {
+void bindSource(std::string_view source) {
     printSource(source);
     printDiagnostics(source, cord::parse<T>(source).diagnostics);
 }
 
-void syntax(std::string_view source) { bind<Server>(source); }
+void syntax(std::string_view source) { bindSource<Server>(source); }
 
 template <class T>
-void value(std::string_view literal) { bind<Single<T>>("value = " + std::string(literal)); }
+void value(std::string_view literal) { bindSource<Single<T>>("value = " + std::string(literal)); }
 
 template <class T>
 void write(std::string_view what, const T& config) {
@@ -242,18 +270,30 @@ int main() {
     value<Pos>("{\n  x = 1,\n  y = \"2\"\n}");
 
     section("Struct: keys");
-    bind<Server>("port = 1");
-    bind<Server>("name = \"x\"\nport = 1\nratio = 1.5\nverbose = true\nextra = 2");
-    bind<Server>("name = \"x\"\nport = 1\nport = 2\nratio = 1.5\nverbose = true");
-    bind<World>("entities = []");
+    bindSource<Server>("port = 1");
+    bindSource<Server>("name = \"x\"\nport = 1\nratio = 1.5\nverbose = true\nextra = 2");
+    bindSource<Server>("name = \"x\"\nport = 1\nport = 2\nratio = 1.5\nverbose = true");
+    bindSource<World>("entities = []");
+
+    section("Struct: required keys");
+    bindSource<Database>("port = 1");
+    value<std::vector<Database>>("[{ host = \"a\", port = 1 }, { port = 2 }]");
+
+    section("Struct: built-in checks");
+    bindSource<Limits>("port = 0\nname = \"\"\ntags = [1, 2, 3]");
+    bindSource<Limits>("port = 70000\nname = \"far too long\"\nmode = \"expert\"\nratio = 0.3");
+    bindSource<Limits>("grid = [[0, -1], [2], [-3, -4]]");
+
+    section("Struct: checks (the message is the user's)");
+    bindSource<Database>("host = \"a\"\nport = -1");
 
     section("Struct: nested paths");
-    bind<World>("entities = [\n  { name = \"a\", pos = { x = 1, y = true } },\n  { name = 2 },\n]");
-    bind<World>("entities = [{ name = \"a\", pos = { x = 1, y = 2, z = 3 } }]");
-    bind<World>("entities = []\nseed = \"random\"");
+    bindSource<World>("entities = [\n  { name = \"a\", pos = { x = 1, y = true } },\n  { name = 2 },\n]");
+    bindSource<World>("entities = [{ name = \"a\", pos = { x = 1, y = 2, z = 3 } }]");
+    bindSource<World>("entities = []\nseed = \"random\"");
 
     section("Struct: everything at once");
-    bind<Server>("port = \"x\"\nport = true\nratio = \"y\"\nextra = 1");
+    bindSource<Server>("port = \"x\"\nport = true\nratio = \"y\"\nextra = 1");
 
     section("Writer");
     write("NaN", Single<double>{std::nan("")});

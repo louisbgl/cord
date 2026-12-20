@@ -1,0 +1,7 @@
+# Every required key is there, and every value passes its checks
+# mode, motd and replica are left out: mode is defaulted, motd and replica are optional
+# The database port is defaulted, so leaving it out is fine too
+name = "my server"
+max_players = 32
+admins = ["bob", "eve"]
+database = { host = "localhost" }

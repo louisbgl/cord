@@ -17,10 +17,12 @@ cmake_install.cmake
 Makefile
 *.cmake
 !CMakeLists.txt
+!tests/run_assert_test.cmake
 
 # IDEs
 .vscode/
 .idea/
+.zed/
 *.swp
 *.swo
 *~
