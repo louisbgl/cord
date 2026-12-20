@@ -33,6 +33,23 @@ catch_discover_tests(cord_tests)
 add_executable(error_gallery error_gallery.cpp)
 target_link_libraries(error_gallery PRIVATE cord)
 
+# Assert tests: a describe() mistake cord can only see at runtime, like a bad key. Each one is a small
+# program that must stop with this message, which names the line of the faulty add().
+function(cord_add_assert_test name message)
+    add_executable(assert_fail_${name} assert_fail/${name}.cpp)
+    target_link_libraries(assert_fail_${name} PRIVATE cord)
+    add_test(NAME "assert_fail: ${name}"
+        COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:assert_fail_${name}> -DEXPECTED=${message}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/run_assert_test.cmake)
+endfunction()
+
+cord_add_assert_test(key_empty "key_empty.cpp:14: \\[CORD\\] A key can't be empty") # line 14: the faulty add()
+cord_add_assert_test(key_reserved "\"true\" can't be a key")
+cord_add_assert_test(key_space "\"max players\" isn't a valid key")
+cord_add_assert_test(key_digit_first "\"2fast\" isn't a valid key")
+cord_add_assert_test(key_dot "\"db.host\" isn't a valid key")
+cord_add_assert_test(key_twice "\"port\" is added twice in this struct")
+
 # Compile-fail tests: code cord must refuse, with its own message and not just any compiler error.
 # Each one is a target left out of the normal build. ctest builds it, and looks for the message in the output.
 function(cord_add_compile_fail_test name message)

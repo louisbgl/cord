@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds cord and runs every test: the unit tests and the compile-fail tests.
+# Builds cord and runs every test: the unit tests, the compile-fail tests and the assert tests.
 # Extra arguments go to ctest, e.g. to run only some tests: scripts/test.sh -R min
 # Usage: scripts/test.sh [ctest arguments]
 

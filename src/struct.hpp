@@ -3,16 +3,19 @@
 #include <functional>
 #include <initializer_list>
 #include <memory>
+#include <source_location>
 #include <string>
 #include <string_view>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "assert.hpp"
 #include "checks.hpp"
 #include "compile_error.hpp"
 #include "context.hpp"
 #include "converter.hpp"
+#include "lexer.hpp"
 #include "node.hpp"
 #include "traits.hpp"
 
@@ -221,14 +224,24 @@ class Struct {
 public:
     /**
      * @brief Binds a key to a member. An unsupported member type is a compile error.
+     *
+     * The key must follow the KEY rule of docs/grammar.md, and not be added twice. Otherwise it could
+     * never be read, and writing would make a file that can't be parsed back. In a debug build, a bad
+     * key stops the program with the line of this add(), like a failed assert.
      * @return A MemberHandle, to chain modifiers on: `s.add("port", &Config::port).required()`.
      */
     // decltype(auto), not MemberHandle<...>: naming it would reject a bad M before the static_assert below,
     // and hide its message behind "no matching function".
     template <class M>
-    decltype(auto) add(std::string_view key, M T::* field) {
-        // TODO(v2.2): check the key follows the grammar's KEY rule (docs/grammar.md), not `true`/`false`,
-        // and isn't added twice. A bad key reads as unknown and writes a file that can't be parsed back.
+    decltype(auto) add(std::string_view key, M T::* field,
+                       std::source_location where = std::source_location::current()) {
+        CORD_ASSERT(!key.empty(), where, "A key can't be empty");
+        CORD_ASSERT(key != "true" && key != "false", where,
+            "\"" + std::string(key) + "\" can't be a key: true and false are values");
+        CORD_ASSERT(Lexer::isKey(key), where,
+            "\"" + std::string(key) + "\" isn't a valid key: a key starts with a letter or '_', then only has"
+            " letters, digits, '_' and '-'. See https://github.com/louisbgl/cord/blob/main/docs/grammar.md#1-lexical-grammar");
+        CORD_ASSERT(!_hasMember(key), where, "\"" + std::string(key) + "\" is added twice in this struct");
 
         // A plain bool, or compilers follow the message with a long explanation of the concept.
         constexpr bool convertible = Convertible<M>;
