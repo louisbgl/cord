@@ -139,18 +139,40 @@ Problems are collected, not thrown one at a time. Recovery is best effort:
 
 ### Presence
 
-1. Keys are optional by default. An absent optional key with a default is silent.
-2. An absent optional key without a default is a warning.
-3. A key marked `required` that is absent is an error.
+What an absent key means depends on how the schema declares it:
+
+1. Plain: a warning. The field keeps its default.
+2. Marked `defaulted`: silent. The field keeps its default, which is the expected value.
+3. Marked `required`: an error.
+4. An optional field: silent. The field stays empty.
+
+A key inside an object is only looked for when the object itself is present. An absent object
+follows its own presence rule, whatever its keys are marked: a `required` key inside an absent
+optional object is not an error.
 
 ### Constraints
 
-A value that violates a constraint declared in the schema (`min`, `max`, `oneOf`) is an error.
+Constraints declared in the schema restrict the accepted values. A value that violates one is an
+error, reported at the value with the constraint's message.
+
+1. `min` and `max` bound a number's value, a string's length in bytes, or an array's number of
+   elements. `oneOf` accepts a value equal to one of a list of strings or numbers.
+2. `each` applies a constraint to every element of an array. Each failing element is reported in
+   the same error, after its index (`[2] ...`). It nests for arrays of arrays (`[2][1] ...`).
+3. The schema may also declare its own constraints, with their own messages.
+4. Constraints apply only to a value that was read without error. An absent key is never
+   checked: its default is kept as is.
+5. On an optional field, constraints apply to its value, when there is one.
+6. Constraints apply when writing too: writing a value that violates one is an error, so a written
+   config always reads back.
 
 ### Keys
 
 1. Duplicate key: the last occurrence wins. Warning. Same rule for keys inside an object.
 2. Unknown key (not in the schema): skipped. Warning.
+3. A key declared in the schema must be a valid `KEY` (`true` and `false` are not), and appear
+   only once in its object. Otherwise it could never be read. This is a mistake in the schema, not
+   in the config: it is reported to the programmer, not as a diagnostic.
 
 ### Types
 
