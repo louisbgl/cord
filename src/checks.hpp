@@ -1,8 +1,8 @@
 #pragma once
 
 #include <charconv>
+#include <concepts>
 #include <string>
-#include <type_traits>
 #include <utility>
 
 #include "traits.hpp"
@@ -20,19 +20,32 @@ std::string numberText(N number) {
 
 /**
  * @brief A check that the value is at least bound: `.check(cord::min(1))`, or `.min(1)` on the member.
+ *
+ * On a number it bounds the value, on a std::string its length, counted in bytes like the columns of a
+ * diagnostic (so "é" is 2 long).
  * @return A callable for check(): an empty string if the value passes, else the error message.
  */
 template <class B>
 auto min(B bound) {
     return [bound]<class V>(const V& value) -> std::string {
+        // Each kind of value fills in what the message needs, so the message is written once
         bool below = false;
-        if constexpr (std::is_integral_v<B> && std::is_integral_v<V>)
+        std::string got;
+        std::string unit;
+        if constexpr (std::same_as<V, std::string>) {
+            below = std::cmp_less(value.size(), bound); // size() is unsigned
+            got = numberText(value.size());
+            unit = " characters long";
+        } else if constexpr (Integer<B> && Integer<V>) {
             below = std::cmp_less(value, bound); // -1 vs an unsigned 0 compares right, unlike <
-        else
+            got = numberText(value);
+        } else {
             below = value < bound;
+            got = numberText(value);
+        }
 
         if (!below) return "";
-        return "Must be at least " + numberText(bound) + ", got " + numberText(value);
+        return "Must be at least " + numberText(bound) + unit + ", got " + got;
     };
 }
 

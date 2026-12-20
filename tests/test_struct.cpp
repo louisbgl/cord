@@ -185,6 +185,8 @@ struct Bounded {
     std::optional<int> timeout;
     std::uint8_t level = 5;
     int custom = 10;
+    std::string name = "default";
+    std::optional<std::string> nick;
 };
 
 void describe(Struct<Bounded>& s) {
@@ -194,6 +196,8 @@ void describe(Struct<Bounded>& s) {
     s.add("timeout", &Bounded::timeout).min(3);
     s.add("level", &Bounded::level).min(2).defaulted();
     s.add("custom", &Bounded::custom).check(cord::min(5)).defaulted();
+    s.add("name", &Bounded::name).min(3).defaulted();
+    s.add("nick", &Bounded::nick).min(-1);
 }
 
 struct Counted {
@@ -626,6 +630,26 @@ TEST_CASE("min() on numbers", "[struct][check][min]") {
     SECTION("cord::min() is the same check, for check()") {
         BIND(Bounded, "custom = 4", false, "error 1:10 custom");
         CHECK(bound.ctx.diagnostics()[0].message == "Must be at least 5, got 4");
+    }
+}
+
+TEST_CASE("min() on strings", "[struct][check][min]") {
+    SECTION("bounds the length") {
+        BIND(Bounded, "name = \"abc\"", true);
+    }
+    SECTION("too short is an error, with both lengths in the message") {
+        BIND(Bounded, "name = \"ab\"", false, "error 1:8 name");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must be at least 3 characters long, got 2");
+    }
+    SECTION("an empty string has length 0") {
+        BIND(Bounded, "name = \"\"", false, "error 1:8 name");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must be at least 3 characters long, got 0");
+    }
+    SECTION("the length is counted in bytes") {
+        BIND(Bounded, "name = \"\u00e9a\"", true); // é is 2 bytes
+    }
+    SECTION("a negative bound passes any length, it doesn't wrap around") {
+        BIND(Bounded, "nick = \"\"", true);
     }
 }
 
