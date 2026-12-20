@@ -187,6 +187,9 @@ struct Bounded {
     int custom = 10;
     std::string name = "default";
     std::optional<std::string> nick;
+    std::vector<int> tags;
+    std::optional<std::vector<std::string>> aliases;
+    std::string initial = "x";
 };
 
 void describe(Struct<Bounded>& s) {
@@ -198,6 +201,9 @@ void describe(Struct<Bounded>& s) {
     s.add("custom", &Bounded::custom).check(cord::min(5)).defaulted();
     s.add("name", &Bounded::name).min(3).defaulted();
     s.add("nick", &Bounded::nick).min(-1);
+    s.add("tags", &Bounded::tags).min(2).defaulted();
+    s.add("aliases", &Bounded::aliases).min(1);
+    s.add("initial", &Bounded::initial).min(1).defaulted();
 }
 
 struct Counted {
@@ -639,17 +645,38 @@ TEST_CASE("min() on strings", "[struct][check][min]") {
     }
     SECTION("too short is an error, with both lengths in the message") {
         BIND(Bounded, "name = \"ab\"", false, "error 1:8 name");
-        CHECK(bound.ctx.diagnostics()[0].message == "Must be at least 3 characters long, got 2");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must have at least 3 characters, got 2");
     }
     SECTION("an empty string has length 0") {
         BIND(Bounded, "name = \"\"", false, "error 1:8 name");
-        CHECK(bound.ctx.diagnostics()[0].message == "Must be at least 3 characters long, got 0");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must have at least 3 characters, got 0");
     }
     SECTION("the length is counted in bytes") {
         BIND(Bounded, "name = \"\u00e9a\"", true); // é is 2 bytes
     }
     SECTION("a negative bound passes any length, it doesn't wrap around") {
         BIND(Bounded, "nick = \"\"", true);
+    }
+}
+
+TEST_CASE("min() on vectors", "[struct][check][min]") {
+    SECTION("bounds the number of elements") {
+        BIND(Bounded, "tags = [1, 2]", true);
+    }
+    SECTION("too few is an error, with both counts in the message") {
+        BIND(Bounded, "tags = [1]", false, "error 1:8 tags");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must have at least 2 elements, got 1");
+    }
+    SECTION("an optional vector is checked on its value") {
+        BIND(Bounded, "aliases = []", false, "error 1:11 aliases");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must have at least 1 element, got 0");
+    }
+}
+
+TEST_CASE("min() messages read as English", "[struct][check][min]") {
+    SECTION("a count of one is singular") {
+        BIND(Bounded, "initial = \"\"", false, "error 1:11 initial");
+        CHECK(bound.ctx.diagnostics()[0].message == "Must have at least 1 character, got 0");
     }
 }
 
